@@ -172,3 +172,23 @@ def test_corrupt_statusline_cache_falls_back_to_endpoint(monkeypatch, _statuslin
     p = claude.collect({})
     assert calls == [{"skip_oauth": False}]
     assert p.status == "degraded" and _win(p, "session").confidence == "unknown"
+
+
+def test_expired_own_login_says_to_repeat_the_login(monkeypatch, _statusline_cache):
+    _spy(monkeypatch, {"error": "login_expired", "credentials": "widget"})
+    p = claude.collect({})
+    assert p.status == "degraded"
+    assert "login del widget vencido" in p.error
+
+
+def test_own_login_about_to_expire_is_announced_in_the_session_note(monkeypatch, _statusline_cache):
+    """falsified_by: 2026-10-10, con LOGIN_WARN_SECONDS = 0 la nota no aparece."""
+    _write_statusline(_statusline_cache, age_s=30, five=(42.5, 3600), seven=(12.0, 86400))
+    soon = int(time.time() + 2 * 86400)
+    _spy(monkeypatch, {"error": "skipped", "credentials": "widget", "login_expires_at": soon})
+    p = claude.collect({})
+    assert p.status == "ok"
+    assert "login del widget vence" in _win(p, "session").note
+
+    _spy(monkeypatch, {"error": "skipped", "credentials": "widget", "login_expires_at": soon + 10 * 86400})
+    assert "login del widget" not in claude.collect({}).windows[0].note

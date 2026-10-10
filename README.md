@@ -80,6 +80,21 @@ El colector y la interfaz estan separados y solo se comunican por un fichero:
     printf '{"captured_at":%s,"rate_limits":%s}\n' "$(date +%s)" "$rl" >"$t" && mv -f "$t" "$d/claude-rate-limits.json"
   fi
   ```
+- **Login propio para el respaldo (recomendado).** Sin él, el helper usa el token de Claude
+  Code y no lo renueva —rotar un refresh token deja sin sesión a la otra copia—, así que si
+  Claude Code no se usa en este equipo el token vence a las ~8 h y el widget se queda sin
+  dato: pasó del 2026-10-04 al 2026-10-10. Con un login propio, como el del widget iOS, el
+  helper renueva su token solo y su espera tras un 429 es aparte (`claude-login-backoff`).
+  Una vez, en una terminal con navegador:
+
+  ```bash
+  CLAUDE_CONFIG_DIR=~/.config/ai-quota-monitor/claude-login claude auth login --claudeai
+  ```
+
+  Vive ahí porque es lo que la unidad declara escribible (`ReadWritePaths`). No abras Claude Code
+  con ese `CLAUDE_CONFIG_DIR`: renovaría el mismo token por su cuenta. Anthropic corta el
+  login a los ~30 días aunque se renueve; desde 5 días antes, la nota de la ventana de 5 h
+  dice cuándo vence, y al vencer el error pide repetir el comando.
 - `refresh --online` sale con 75 si una ventana oficial de cuota lleva más de 30 min sin
   dato fresco en dos corridas seguidas (`collector.persistently_stale`). Eso dispara
   `OnFailure=` (un aviso por episodio, que `OnSuccess=` cierra al volver a verde); la caché
@@ -96,7 +111,7 @@ cache tarda 274 ms.
 
 | Proveedor | Fuente | Clasificación |
 |---|---|---|
-| Claude | `rate_limits` de la statusline de Claude Code; API de uso de respaldo; `ccusage` local | oficial + observada localmente |
+| Claude | `rate_limits` de la statusline de Claude Code; API de uso de respaldo con login propio (o el de Claude Code); `ccusage` local | oficial + observada localmente |
 | Codex | endpoint que usa Codex y fallback de snapshots locales | oficial |
 | Antigravity / Gemini | `agy /usage` (cuota semanal por grupo) + conteos separados en logs locales | cuota oficial por grupo + actividad observada |
 | Copilot | `gh api /copilot_internal/user` (solo `--online`); respaldo: `quotaSnapshots.chat` en `~/.copilot/session-state/*/events.jsonl` | oficial; el respaldo es observación local y solo vale mientras su ciclo siga abierto |
@@ -318,7 +333,8 @@ DeepSeek balance. Install it with
 The Plasma widget only reads sanitized local JSON. Credentials stay inside dedicated
 helper scripts. Claude percentages come first from the `rate_limits` field Claude Code
 passes to its status line (see the snippet above); the usage endpoint is only a fallback
-that honours `retry-after`. If an official quota stays stale for over 30 minutes, the
+that honours `retry-after`, and with its own login (`CLAUDE_CONFIG_DIR=~/.config/ai-quota-monitor/claude-login
+claude auth login --claudeai`) it renews its token without depending on Claude Code. If an official quota stays stale for over 30 minutes, the
 online refresh exits 75 so systemd's `OnFailure=` alerts once. The installed timer explicitly opts into online refresh; the widget
 itself stays local. No raw conversation logs or browser
 exports belong in the repository. The installation uses user-local paths and requires

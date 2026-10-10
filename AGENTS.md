@@ -86,6 +86,16 @@ Widget KDE Plasma 6 local-first para visualizar uso de Claude Code, Codex y Gemi
   `official` y `retry-after` cercano a 3600 en una consulta a mano (token por stdin, `-H @-`).
   Desde el 2026-10-04 `refresh --online` sale 75 cuando una cuota oficial lleva más de 30 min
   vieja en dos corridas, y `OnFailure=` avisa una vez.
+- **El token de Claude Code no es del widget: si nadie usa Claude Code en el equipo, vence y
+  el widget se congela días.** Del 2026-10-04 19:05 al 2026-10-10 09:34 Claude mostró la misma
+  lectura (215 corridas solo el 10-09, todas «token expirado»): el helper lee
+  `~/.claude/.credentials.json` y a propósito no lo renueva, porque rotar el refresh token deja
+  sin sesión a Claude Code. Desde el 2026-10-10 prefiere un login propio en
+  `~/.config/ai-quota-monitor/claude-login` —dentro de lo que la unidad declara en
+  `ReadWritePaths`— y lo renueva él en `platform.claude.com/v1/oauth/token`, como el widget iOS. Además,
+  Claude Code 2.1.296 llama `/api/oauth/usage` con su propio token (`/usage`, `extra-usage`,
+  `cedar-ember`, `juniper-tide`), así que compartir el token es compartir la cuota del endpoint.
+  Síntoma delator: `stale_since` de días y «token expirado» en el journal.
 - **El video de demostración era no determinista por tres causas, y ninguna era una animación.**
   Medido el 2026-10-04: el QML del plasmoide no tiene `Behavior` ni `Animation`, y la hipótesis
   que se había registrado («animaciones con reloj real») era falsa. (1) `sample` leía el reloj

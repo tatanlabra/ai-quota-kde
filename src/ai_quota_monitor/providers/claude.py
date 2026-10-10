@@ -18,6 +18,10 @@ STATUSLINE_SOURCE = "claude code statusline"
 # el uso vino de claude.ai, y si falla se muestra el último valor marcado stale.
 STATUSLINE_FRESH_SECONDS = 600
 
+# Anthropic corta el login a los ~30 días aunque se renueve (como en el widget iOS):
+# con este margen el aviso llega antes de que el widget se quede sin endpoint.
+LOGIN_WARN_SECONDS = 5 * 86400
+
 
 def _run_helper(skip_oauth: bool = False) -> dict[str, Any] | None:
     if not HELPER_CLAUDE.exists():
@@ -30,7 +34,8 @@ def _run_helper(skip_oauth: bool = False) -> dict[str, Any] | None:
             [str(HELPER_CLAUDE)],
             capture_output=True,
             text=True,
-            timeout=8,
+            # Peor caso: renovar el token (6 s) + consultar el endpoint (6 s) + ccusage.
+            timeout=25,
             check=False,
             env=env,
         )
@@ -209,11 +214,20 @@ def collect(cfg: dict) -> Provider:
             note=f"${usd_used:.2f}/${usd_limit:.0f} {cur} gastado",
         ))
 
+    own_login = isinstance(raw, dict) and raw.get("credentials") == "widget"
     _ERR_MSG = {
         "token_expired": "token expirado — abre Claude Code para refrescar",
-        "token_rejected": "token rechazado — abre Claude Code para refrescar",
+        "token_rejected": "token rechazado — "
+        + ("repite el login del widget" if own_login else "abre Claude Code para refrescar"),
         "rate_limited": "rate limit de la API — usando caché, reintenta solo",
+        "login_expired": "login del widget vencido — repítelo (README, «Login propio»)",
+        "refresh_failed": "no se pudo renovar el token del widget — reintenta solo; si persiste, repite el login",
     }
+    login_exp = raw.get("login_expires_at") if isinstance(raw, dict) else None
+    if isinstance(login_exp, (int, float)) and login_exp - now < LOGIN_WARN_SECONDS:
+        day = datetime.fromtimestamp(login_exp).strftime("%d-%m %H:%M")
+        windows[0].note = " · ".join(filter(None, [windows[0].note, f"login del widget vence {day}"]))
+
     ok = network_ok or snap_fresh
     error = None
     if not ok:
