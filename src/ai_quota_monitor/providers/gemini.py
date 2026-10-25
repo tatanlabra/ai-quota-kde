@@ -52,6 +52,11 @@ _ANTIGRAVITY_BUCKETS: tuple[tuple[str, str, str], ...] = (
     ("3p-weekly", "antigravity_claude_gpt_weekly", "Antigravity Claude/GPT (7d)"),
 )
 
+_ANTIGRAVITY_5H_COMPANION: dict[str, str] = {
+    "gemini-weekly": "gemini-5h",
+    "3p-weekly": "3p-5h",
+}
+
 
 def _run_agy_usage() -> dict[str, Any] | None:
     """Lee las cuotas semanales de Antigravity. None = no consultable."""
@@ -135,7 +140,19 @@ def _antigravity_quota_windows(
         remaining = min(max(float(remaining), 0.0), 1.0)
         used_fraction = 1.0 - remaining
         reset_at = bucket.get("reset_time")
-        note = str(bucket.get("description") or "").strip()
+        note_parts: list[str] = []
+        companion_id = _ANTIGRAVITY_5H_COMPANION.get(bucket_id)
+        companion = buckets.get(companion_id) if companion_id else None
+        comp_rem = companion.get("remaining_fraction") if isinstance(companion, dict) else None
+        if isinstance(comp_rem, (int, float)) and not isinstance(comp_rem, bool):
+            comp_rem_clamped = min(max(float(comp_rem), 0.0), 1.0)
+            comp_free_pct = round(comp_rem_clamped * 100.0)
+            comp_used_pct = round((1.0 - comp_rem_clamped) * 100.0)
+            note_parts.append(f"ventana 5h: {comp_free_pct}% libre ({comp_used_pct}% usado)")
+        desc = str(bucket.get("description") or "").strip()
+        if desc:
+            note_parts.append(desc)
+        note = " · ".join(note_parts)
         windows.append(
             ProviderWindow(
                 id=window_id,
@@ -176,6 +193,15 @@ def _observed(raw: dict[str, Any], key: str, requests: int) -> bool:
     return requests > 0
 
 
+def _fmt_tokens(value: int | float) -> str:
+    n = int(value or 0)
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.2f}M"
+    if n >= 1_000:
+        return f"{n / 1_000:.1f}k"
+    return str(n)
+
+
 def collect(cfg: dict, allow_network: bool = False) -> Provider:
     raw = _run_helper()
     ok = raw is not None and "error" not in raw
@@ -192,6 +218,18 @@ def collect(cfg: dict, allow_network: bool = False) -> Provider:
     if ok:
         agy_requests = int(raw.get("agy_requests", 0) or 0)
         cli_requests = int(raw.get("cli_requests", 0) or 0)
+        agy_model_turns = int(raw.get("agy_model_turns", 0) or 0)
+        agy_input_tokens = int(raw.get("agy_input_tokens", 0) or 0)
+        agy_output_tokens = int(raw.get("agy_output_tokens", 0) or 0)
+        agy_cache_read_tokens = int(raw.get("agy_cache_read_tokens", 0) or 0)
+        agy_net_tokens = int(
+            raw.get("agy_net_tokens", agy_input_tokens + agy_output_tokens) or 0
+        )
+        agy_subagents = int(raw.get("agy_subagents", 0) or 0)
+        agy_subagent_turns = int(raw.get("agy_subagent_turns", 0) or 0)
+        agy_subagent_tokens = int(raw.get("agy_subagent_tokens", 0) or 0)
+        agy_active_model = str(raw.get("agy_active_model") or "").strip()
+        cli_tokens = int(raw.get("cli_tokens", 0) or 0)
         agy_observed = _observed(raw, "agy", agy_requests)
         cli_observed = _observed(raw, "cli", cli_requests)
         agy_sources = int(raw.get("agy_sources", 0) or 0)
@@ -218,13 +256,37 @@ def collect(cfg: dict, allow_network: bool = False) -> Provider:
         # NO es ilimitado: Antigravity corta por cuota semanal por grupo de modelos
         # (verificado 2026-08-17, gemini-weekly al 0% con reset a 5 días). Esta ventana
         # sigue siendo un conteo local de requests; la cuota real va en las ventanas
-        # `antigravity_*_weekly`.
-        agy_note = "requests locales; la cuota semanal real va en las ventanas oficiales"
+        # `antigravity_*_weekly`, y la nota explicita turnos de modelo y tokens medidos.
         if agy_observed:
-            agy_note += f"; {agy_sources} fuente(s) compatible(s)"
+            agy_bits: list[str] = []
+            if agy_net_tokens > 0 or agy_cache_read_tokens > 0:
+                tok_desc = (
+                    f"{_fmt_tokens(agy_net_tokens)} tok netos "
+                    f"({_fmt_tokens(agy_input_tokens)} in + {_fmt_tokens(agy_output_tokens)} out)"
+                )
+                if agy_cache_read_tokens > 0:
+                    tok_desc += f" + {_fmt_tokens(agy_cache_read_tokens)} caché"
+                agy_bits.append(tok_desc)
+            if agy_model_turns > 0:
+                turns_desc = f"{agy_model_turns} turnos modelo"
+                if agy_subagents > 0:
+                    turns_desc += (
+                        f" ({agy_subagents} subagentes, "
+                        f"{agy_subagent_turns} turnos, {_fmt_tokens(agy_subagent_tokens)} tok)"
+                    )
+                agy_bits.append(turns_desc)
+            if agy_active_model:
+                agy_bits.append(f"modelo: {agy_active_model}")
+            agy_bits.append(f"{agy_sources} fuente(s) compatible(s)")
+            agy_bits.append(
+                "requests locales; la cuota semanal real va en las ventanas oficiales"
+            )
+            agy_note = "; ".join(agy_bits)
         else:
             agy_note = "sin registro local compatible hoy"
         if cli_observed:
+            if cli_tokens > 0:
+                cli_bits.append(f"{_fmt_tokens(cli_tokens)} tokens locales")
             cli_bits.append(f"{cli_sources} fuente(s) compatible(s)")
         else:
             cli_bits = ["sin registro local compatible hoy"]
