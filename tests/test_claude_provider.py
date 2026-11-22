@@ -160,8 +160,10 @@ def test_endpoint_ok_wins_over_stale_statusline(monkeypatch, _statusline_cache):
 def test_window_whose_reset_already_passed_is_ignored(monkeypatch, _statusline_cache):
     """Un % de un ciclo ya cerrado no describe el actual: esa ventana queda 'unknown'."""
     _write_statusline(_statusline_cache, age_s=30, five=(90.0, -10), seven=(15.0, 86400))
-    _spy(monkeypatch, {"error": "skipped"})
+    calls = _spy(monkeypatch, {"error": "rate_limited"})
     p = claude.collect({})
+    assert calls == [{"skip_oauth": False}]
+    assert p.status == "degraded"
     assert _win(p, "session").confidence == "unknown"
     assert _win(p, "weekly").percent == 0.15
 
@@ -192,3 +194,26 @@ def test_own_login_about_to_expire_is_announced_in_the_session_note(monkeypatch,
 
     _spy(monkeypatch, {"error": "skipped", "credentials": "widget", "login_expires_at": soon + 10 * 86400})
     assert "login del widget" not in claude.collect({}).windows[0].note
+
+
+def test_claude_plan_expired_login_past_tense_and_absent_usd(monkeypatch, _statusline_cache):
+    """falsified_by: 2026-11-22, el código previo no exponía `plan`, decía 'vence' para un
+    login ya vencido y no declaraba 'usd' en absent_windows al desactivar extra_usage."""
+    past = int(time.time() - 2 * 86400)
+    _spy(
+        monkeypatch,
+        {
+            "five_hour": {"utilization": 12.0, "resets_at": "2026-11-22T18:00:00Z"},
+            "seven_day": {"utilization": 25.0, "resets_at": "2026-11-28T18:00:00Z"},
+            "extra_usage": {"is_enabled": False},
+            "credentials": "widget",
+            "login_expires_at": past,
+            "plan": "max",
+        },
+    )
+    p = claude.collect({})
+    assert p.status == "ok"
+    assert p.plan == "max"
+    assert "vencido" in _win(p, "session").note
+    assert "vence" not in _win(p, "session").note
+    assert "usd" in p.absent_windows

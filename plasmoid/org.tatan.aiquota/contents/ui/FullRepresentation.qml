@@ -136,7 +136,7 @@ PlasmaExtras.Representation {
                     Layout.minimumWidth: 0
                     Layout.leftMargin: Kirigami.Units.largeSpacing
                     Layout.rightMargin: Kirigami.Units.largeSpacing
-                    text: full.pi.providerDisplayName(full.activeProvider)
+                    text: full.pi.providerHeaderTitle(full.activeProvider)
                     wrapMode: Text.Wrap
                     color: HudPalette.accentOf(full.activeProvider)
                     font.family: HudPalette.displaySoft

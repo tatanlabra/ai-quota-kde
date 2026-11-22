@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: AI Quota HUD\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-09-08 22:43-0300\n"
+"POT-Creation-Date: 2026-11-22 14:02-0300\n"
 "PO-Revision-Date: 2026-09-06 18:26-0300\n"
 "Last-Translator: tatan <tatanlabra@gmail.com>\n"
 "Language-Team: none\n"
@@ -87,8 +87,8 @@ msgid "updated %1"
 msgstr "actualizado %1"
 
 #: plasmoid/org.tatan.aiquota/contents/ui/FullRepresentation.qml:44
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:467
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:599
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:538
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:708
 msgid "no data"
 msgstr "sin dato"
 
@@ -102,194 +102,210 @@ msgstr "Clic para ver todos · las marcas blancas cuentan días al reinicio"
 
 #. El texto queda disponible para lectores de pantalla; la presentación visual usa
 #. toolTipItem y nunca inicia I/O adicional al pasar el cursor.
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:95
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:94
 msgid "AI Quota HUD — quota, activity and balance"
 msgstr "AI Quota HUD — cuota, actividad y saldo"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:114
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:113
 msgctxt "%1 es el mensaje de error del parser"
 msgid "invalid JSON: %1"
 msgstr "JSON inválido: %1"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:118
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:117
 msgctxt "%1 es el mensaje de error al leer el fichero"
 msgid "unreadable cache: %1"
 msgstr "caché ilegible: %1"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:135
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:134
 msgid "systemd rate-limited the collector; wait a few minutes"
 msgstr "systemd limitó los arranques; espera unos minutos"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:140
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:139
 msgctxt "%1 es un codigo de salida"
 msgid "systemctl exited %1"
 msgstr "systemctl salió %1"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:170
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:169
 msgctxt "%1 es cuantos refrescos manuales permite la ventana"
 msgid "%1 manual refresh already requested in the last 10 minutes"
 msgid_plural "%1 manual refreshes already requested in the last 10 minutes"
 msgstr[0] "ya se pidió %1 refresco manual en los últimos 10 minutos"
 msgstr[1] "ya se pidieron %1 refrescos manuales en los últimos 10 minutos"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:190
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:189
 msgctxt "el botón espera antes de poder pulsarse otra vez"
 msgid "⟳ wait"
 msgstr "⟳ espera"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:191
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:190
 msgctxt "systemd limitó los arranques"
 msgid "⚠ limited"
 msgstr "⚠ limitado"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:193
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:192
 msgctxt "botón que arranca el colector"
 msgid "⟳ refresh"
 msgstr "⟳ refresco"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:258
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:257
 msgctxt "cuenta atrás en horas y minutos"
 msgid "in %1h %2m"
 msgstr "en %1h %2m"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:262
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:261
 msgctxt "cuenta atrás en días y horas"
 msgid "in %1d %2h"
 msgstr "en %1d %2h"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:269
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:268
 msgid "today"
 msgstr "hoy"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:270
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:269
 msgid "tomorrow"
 msgstr "mañana"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:279
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:278
 msgid "no renewal"
 msgstr "sin renovación"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:284
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:283
 msgid "local cutoff pending"
 msgstr "corte local pendiente"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:284
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:283
 msgid "renewal pending"
 msgstr "renovación pendiente"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:288
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:287
 msgctxt "%1 es un día y una hora, %2 una cuenta atrás"
 msgid "observed reset %1 · %2"
 msgstr "reinicio observado %1 · %2"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:290
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:289
 msgctxt "%1 es un día y una hora, %2 una cuenta atrás"
 msgid "local cutoff %1 · %2"
 msgstr "corte local %1 · %2"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:293
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:292
 msgctxt "%1 es un día y una hora, %2 una cuenta atrás"
 msgid "renews %1 · %2"
 msgstr "renueva %1 · %2"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:314
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:313
 msgctxt "antigüedad en minutos"
 msgid "%1m ago"
 msgstr "hace %1m"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:315
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:314
 msgctxt "antigüedad en horas"
 msgid "%1h ago"
 msgstr "hace %1h"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:328
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:327
 msgctxt "dato preservado de caché y su antigüedad"
 msgid "⚠ cached · %1"
 msgstr "⚠ caché · %1"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:330
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:329
 msgid "⚠ API balance not configured"
 msgstr "⚠ saldo API no configurado"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:333
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:332
 msgid "⚠ no compatible local log"
 msgstr "⚠ sin registro local compatible"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:334
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:333
 msgid "⚠ Antigravity quota unavailable"
 msgstr "⚠ cuota Antigravity no consultable"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:336
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:335
 msgid "⚠ no live data"
 msgstr "⚠ sin datos en vivo"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:437
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:498
 msgctxt "%1 es el nombre de una ventana de cuota, %2 una cuenta atrás"
 msgid "next reset: %1 · %2"
 msgstr "próximo reinicio: %1 · %2"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:454
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:515
 msgctxt "solicitudes de Antigravity contadas hoy"
 msgid "Antigravity (today)"
 msgstr "Antigravity (hoy)"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:456
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:517
 msgctxt "solicitudes del CLI de Gemini contadas hoy"
 msgid "Gemini CLI (today)"
 msgstr "Gemini CLI (hoy)"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:458
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:519
+msgctxt "tokens del CLI de Copilot contados hoy"
+msgid "Copilot CLI (today)"
+msgstr "Copilot CLI (hoy)"
+
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:521
 msgctxt "saldo de la cuenta en dolares"
 msgid "USD balance"
 msgstr "Saldo USD"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:460
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:523
 msgctxt "presupuesto propio en pesos chilenos"
 msgid "CLP budget"
 msgstr "Presupuesto CLP"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:470
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:541
 #, javascript-format
 msgctxt "porcentaje de cuota que queda libre"
 msgid "%1% free"
 msgstr "%1% libre"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:478
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:543
+msgctxt "plan sin límite fijo de cuota"
+msgid "unlimited"
+msgstr "ilimitado"
+
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:551
 msgctxt "abreviatura de solicitudes"
 msgid "%1 req."
 msgstr "%1 solic."
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:479
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:552
 msgctxt "abreviatura de tokens"
 msgid "%1 tok"
 msgstr "%1 tok"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:480
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:553
 msgctxt "abreviatura de créditos"
 msgid "%1 cred."
 msgstr "%1 créd."
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:498
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:571
 msgctxt "etiqueta corta: dato oficial del proveedor"
 msgid "OFFICIAL"
 msgstr "OFICIAL"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:499
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:572
 msgctxt "etiqueta corta: observado en local"
 msgid "LOCAL"
 msgstr "LOCAL"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:500
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:573
 msgctxt "etiqueta corta: estimación configurada"
 msgid "EST."
 msgstr "EST."
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:502
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:575
 msgctxt "etiqueta corta: sin dato"
 msgid "NO DATA"
 msgstr "SIN DATO"
 
-#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:609
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:597
+#, javascript-format
+msgctxt "porcentaje libre y usado en la ventana de 5 horas"
+msgid "5h window: %1% free (%2% used)"
+msgstr "ventana 5h: %1% libre (%2% usado)"
+
+#: plasmoid/org.tatan.aiquota/contents/ui/main.qml:718
 msgid "No data — start the ai-quota-monitor.service unit"
 msgstr "Sin datos — arranca la unidad ai-quota-monitor.service"
 

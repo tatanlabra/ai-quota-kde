@@ -112,3 +112,16 @@ def test_fx_rate_older_than_two_months_is_reported_as_a_warning():
     # Una fecha corrupta se declara, no se traga en silencio.
     bad = {"providers": {"deepseek": {"balance": {"rates_checked_at": "ayer"}}}}
     assert "no es una fecha ISO" in _fx_staleness_warning(bad)
+    # Con budget_clp <= 0 el FX no se usa para ningún cálculo y no debe advertir.
+    # falsified_by: 2026-11-22, el código previo devolvía warning incluso con budget_clp=0.0.
+    disabled = {
+        "providers": {
+            "deepseek": {
+                "balance": {
+                    "rates_checked_at": (dt.date.today() - dt.timedelta(days=155)).isoformat(),
+                    "budget_clp": 0.0,
+                }
+            }
+        }
+    }
+    assert _fx_staleness_warning(disabled) is None

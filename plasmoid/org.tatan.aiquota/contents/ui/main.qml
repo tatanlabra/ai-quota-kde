@@ -46,9 +46,7 @@ PlasmoidItem {
         var best = 2
         for (var i = 0; i < root.visibleProviders.length; i++) {
             var key = root.visibleProviders[i]
-            var frac = root.gaugeOuterFraction(key)
-            var inner = root.gaugeInnerFraction(key)
-            if (inner >= 0 && (frac < 0 || inner < frac)) frac = inner
+            var frac = root.minQuotaFraction(key)
             if (frac >= 0 && frac < best) { best = frac; worst = key }
         }
         return worst !== "" ? worst : (root.visibleProviders.length > 0 ? root.visibleProviders[0] : "claude")
@@ -56,18 +54,19 @@ PlasmoidItem {
 
     readonly property var detailOrder: [
         "session", "weekly",
-        "antigravity_gemini_weekly", "antigravity_claude_gpt_weekly",
+        "antigravity_gemini_5h", "antigravity_gemini_weekly", "antigravity_claude_gpt_weekly",
         "antigravity_activity", "gemini_cli_activity",
-        "copilot_chat",
+        "copilot_chat", "copilot_activity",
         "balance", "budget", "local", "credits", "usd"
     ]
     // Orden = anillos de la dona: el PRIMER id encontrado pinta el anillo EXTERNO y el
-    // segundo el INTERNO (ver gaugeWindows/gaugeOuterFraction). Para Antigravity eso
-    // deja fuera el grupo de modelos propios de Google (gemini-weekly) y dentro el de
-    // terceros (3p-weekly = Claude/GPT facturado por Google), que es lo pedido.
+    // segundo el INTERNO (ver gaugeWindows/gaugeOuterFraction). Antigravity lee como
+    // Claude: fuera la ventana de 5 h de Gemini y dentro su semana. El grupo de terceros
+    // (3p-weekly = Claude/GPT facturado por Google) solo entra si falta una de las dos,
+    // y siempre queda en el popup.
     readonly property var gaugeOrder: [
         "session", "weekly",
-        "antigravity_gemini_weekly", "antigravity_claude_gpt_weekly",
+        "antigravity_gemini_5h", "antigravity_gemini_weekly", "antigravity_claude_gpt_weekly",
         "copilot_chat",
         "budget"
     ]
@@ -350,7 +349,7 @@ PlasmoidItem {
         return false
     }
 
-    function gaugeWindows(providerKey) {
+    function quotaWindows(providerKey) {
         var p = getProviderByKey(providerKey)
         if (!p || !p.windows) return []
         var out = []
@@ -360,7 +359,27 @@ PlasmoidItem {
             if (w && metricKind(w) === "quota" && w.percent !== null && w.percent !== undefined)
                 out.push(id)
         }
-        return out.slice(0, 2)
+        for (var j = 0; j < p.windows.length; j++) {
+            var dyn = p.windows[j]
+            if (dyn && out.indexOf(dyn.id) === -1 && metricKind(dyn) === "quota"
+                    && dyn.percent !== null && dyn.percent !== undefined)
+                out.push(dyn.id)
+        }
+        return out
+    }
+
+    function minQuotaFraction(providerKey) {
+        var ids = quotaWindows(providerKey)
+        var best = 2
+        for (var i = 0; i < ids.length; i++) {
+            var frac = remainingFraction(providerKey, ids[i])
+            if (frac >= 0 && frac < best) best = frac
+        }
+        return best <= 1 ? best : -1
+    }
+
+    function gaugeWindows(providerKey) {
+        return quotaWindows(providerKey).slice(0, 2)
     }
 
     function detailWindows(providerKey) {
@@ -374,6 +393,18 @@ PlasmoidItem {
             if (out.indexOf(p.windows[j].id) === -1) out.push(p.windows[j].id)
         }
         return out
+    }
+
+    function tooltipWindows(providerKey) {
+        var ids = detailWindows(providerKey)
+        var filtered = []
+        for (var i = 0; i < ids.length; i++) {
+            var w = windowOf(providerKey, ids[i])
+            if (metricKind(w) === "activity" && !windowUsable(w))
+                continue
+            filtered.push(ids[i])
+        }
+        return filtered.length > 0 ? filtered : ids
     }
 
     function gaugeOuterFraction(providerKey) {
@@ -390,18 +421,25 @@ PlasmoidItem {
         return gaugeWindows(providerKey).length < 2
     }
 
-    // El anillo compacto representa siempre el reinicio de cuota más próximo que el
-    // reporte conoce. Antigravity mantiene dos relojes: se elige el primero y el
-    // popup conserva ambas líneas, por lo que no se presenta como una sola cuota.
-    function nextQuotaReset(providerKey) {
-        var p = getProviderByKey(providerKey)
-        if (!p || !p.windows) return null
-        var now = Date.now()
+    // El tercer anillo representa días hasta la renovación del ciclo multidiario
+    // (semanal o corte de calendario), nunca la ventana rodante de 5 horas: meter una
+    // ventana de <=5 h en Math.ceil(delta / 1d) colapsa el aro de 7 días a 1 segmento.
+    // Primero busca entre los anillos pintados en la dona (gaugeWindows) y solo si no
+    // hay ciclo multidiario ahí cae al resto de ventanas del proveedor.
+    function isMultiDayQuota(win) {
+        if (!windowUsable(win) || metricKind(win) !== "quota" || renewalKind(win) === "none" || !win.reset_at)
+            return false
+        if (Number(win.cycle_days || 0) > 0 || renewalKind(win) === "calendar_cutoff")
+            return true
+        return String(win.id || "").indexOf("weekly") !== -1
+    }
+
+    function _earliestResetWindow(windows, now) {
         var earliest = null
         var earliestMs = 0
-        for (var i = 0; i < p.windows.length; i++) {
-            var w = p.windows[i]
-            if (!windowUsable(w) || metricKind(w) !== "quota" || renewalKind(w) === "none" || !w.reset_at)
+        for (var i = 0; i < windows.length; i++) {
+            var w = windows[i]
+            if (!isMultiDayQuota(w))
                 continue
             var d = new Date(w.reset_at)
             var resetMs = d.getTime()
@@ -415,9 +453,22 @@ PlasmoidItem {
         return earliest
     }
 
-    // El tercer anillo contiene hasta siete segmentos blancos, uno por día
-    // restante. DeepSeek sólo expone saldo/presupuesto, por lo que nunca dibuja
-    // un reloj de reinicio ficticio.
+    function nextQuotaReset(providerKey) {
+        var p = getProviderByKey(providerKey)
+        if (!p || !p.windows) return null
+        var now = Date.now()
+        var gaugeIds = gaugeWindows(providerKey)
+        var painted = []
+        for (var i = 0; i < gaugeIds.length; i++) {
+            var gw = getWindowByKey(p, gaugeIds[i])
+            if (gw) painted.push(gw)
+        }
+        return _earliestResetWindow(painted, now) || _earliestResetWindow(p.windows, now)
+    }
+
+    // El tercer anillo contiene hasta siete segmentos blancos. En ciclos de <=7 días
+    // cada segmento equivale a un día; en cortes mensuales (>7 días, p. ej. Copilot)
+    // escala a la fracción del ciclo. DeepSeek sólo expone saldo/presupuesto.
     function resetDaysRemaining(providerKey) {
         if (providerKey === "deepseek") return -1
         var w = nextQuotaReset(providerKey)
@@ -426,7 +477,17 @@ PlasmoidItem {
         if (isNaN(d.getTime())) return -1
         var delta = d.getTime() - Date.now()
         if (delta < 0) return -1
-        return Math.max(0, Math.min(7, Math.ceil(delta / (24 * 60 * 60 * 1000))))
+        var cycleDays = Number(w.cycle_days || 0)
+        if (cycleDays <= 0 && renewalKind(w) === "calendar_cutoff" && d.getUTCDate() === 1) {
+            var prev = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 1, 1,
+                                         d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds()))
+            var spanDays = Math.round((d.getTime() - prev.getTime()) / (24 * 60 * 60 * 1000))
+            if (spanDays > 7) cycleDays = spanDays
+        }
+        var rawSegments = cycleDays > 7
+            ? Math.ceil(7 * delta / (cycleDays * 24 * 60 * 60 * 1000))
+            : Math.ceil(delta / (24 * 60 * 60 * 1000))
+        return Math.max(0, Math.min(7, rawSegments))
     }
 
     function nextQuotaResetSummary(providerKey) {
@@ -454,6 +515,8 @@ PlasmoidItem {
             return i18nc("solicitudes de Antigravity contadas hoy", "Antigravity (today)")
         case "gemini_cli_activity":
             return i18nc("solicitudes del CLI de Gemini contadas hoy", "Gemini CLI (today)")
+        case "copilot_activity":
+            return i18nc("tokens del CLI de Copilot contados hoy", "Copilot CLI (today)")
         case "balance":
             return i18nc("saldo de la cuenta en dolares", "USD balance")
         case "budget":
@@ -462,12 +525,22 @@ PlasmoidItem {
         return String(w.label || windowId)
     }
 
+    function _isUnlimitedWindow(win) {
+        if (!win || metricKind(win) !== "quota" || win.confidence !== "official")
+            return false
+        if (win.percent !== null && win.percent !== undefined)
+            return false
+        return /ilimitad|unlimited/i.test(String(win.note || ""))
+    }
+
     function metricValueText(win) {
         if (!win) return "—"
         if (win.confidence === "unknown") return i18n("no data")
         var kind = metricKind(win)
         if (kind === "quota" && win.percent !== null && win.percent !== undefined)
             return i18nc("porcentaje de cuota que queda libre", "%1% free", Math.round((1 - win.percent) * 100))
+        if (_isUnlimitedWindow(win))
+            return i18nc("plan sin límite fijo de cuota", "unlimited")
         var unit = String(win.unit || "")
         var used = Number(win.used || 0)
         if (kind === "balance") {
@@ -516,7 +589,16 @@ PlasmoidItem {
         if (!win) return ""
         var parts = []
         if (win.source && win.source !== "unknown") parts.push(String(win.source))
-        if (win.note) parts.push(String(win.note))
+        if (win.note) {
+            var note = String(win.note).replace(
+                /ventana 5h:\s*(\d+)%[^()]*\((\d+)%[^)]*\)/,
+                function(_, freePct, usedPct) {
+                    return i18nc("porcentaje libre y usado en la ventana de 5 horas",
+                                 "5h window: %1% free (%2% used)", freePct, usedPct)
+                }
+            )
+            parts.push(note)
+        }
         return parts.join(" · ")
     }
 
@@ -529,6 +611,21 @@ PlasmoidItem {
     function providerDisplayName(providerKey) {
         var p = getProviderByKey(providerKey)
         return p && p.label ? String(p.label) : String(providerKey).toUpperCase()
+    }
+
+    function providerPlanLabel(providerKey) {
+        var p = getProviderByKey(providerKey)
+        if (!p || !p.plan) return ""
+        var raw = String(p.plan).trim()
+        if (!raw) return ""
+        if (raw.toLowerCase() === "prolite") return "PRO LITE"
+        return raw.replace(/[_-]+/g, " ").toUpperCase()
+    }
+
+    function providerHeaderTitle(providerKey) {
+        var name = providerDisplayName(providerKey)
+        var plan = providerPlanLabel(providerKey)
+        return plan ? name + " · " + plan : name
     }
 
     function providerAccent(providerKey) {
@@ -564,9 +661,11 @@ PlasmoidItem {
     }
 
     function donutCenterText(providerKey, windowIds) {
+        var allIds = quotaWindows(providerKey)
+        var checkIds = allIds.length > 0 ? allIds : (windowIds || [])
         var best = 2
-        for (var i = 0; i < windowIds.length; i++) {
-            var frac = remainingFraction(providerKey, windowIds[i])
+        for (var i = 0; i < checkIds.length; i++) {
+            var frac = remainingFraction(providerKey, checkIds[i])
             if (frac >= 0 && frac < best) best = frac
         }
         if (best <= 1) return Math.round(best * 100) + "%"
@@ -577,6 +676,7 @@ PlasmoidItem {
         for (var j = 0; j < ids.length; j++) {
             var win = windowOf(providerKey, ids[j])
             if (!windowUsable(win)) continue
+            if (_isUnlimitedWindow(win)) return "∞"
             if (metricKind(win) === "activity") activity += Number(win.used || 0)
             if (metricKind(win) === "balance" && win.confidence === "official") {
                 if (String(win.unit || "") === "usd") return "$" + Number(win.used || 0).toFixed(2)
@@ -587,8 +687,17 @@ PlasmoidItem {
     }
 
     function donutCenterColor(providerKey, windowIds) {
-        for (var i = 0; i < windowIds.length; i++) {
-            if (remainingFraction(providerKey, windowIds[i]) >= 0) return HudPalette.text
+        var frac = minQuotaFraction(providerKey)
+        if (frac < 0 && windowIds) {
+            for (var i = 0; i < windowIds.length; i++) {
+                var f = remainingFraction(providerKey, windowIds[i])
+                if (f >= 0 && (frac < 0 || f < frac)) frac = f
+            }
+        }
+        if (frac >= 0) {
+            if (frac <= root.redThreshold) return HudPalette.danger
+            if (frac <= root.amberThreshold) return HudPalette.warning
+            return HudPalette.text
         }
         var p = getProviderByKey(providerKey)
         return p && p.status === "ok" ? providerAccent(providerKey) : HudPalette.confidenceUnknown

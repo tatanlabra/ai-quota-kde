@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -31,6 +31,24 @@ def _event(timestamp: str, used: int = 128) -> str:
                         "remainingPercentage": 100 - used // 2,
                         "resetDate": "2026-09-01T00:00:00Z",
                     }
+                }
+            },
+        }
+    )
+
+
+def _usage_event(timestamp: str, input_tokens: int, output_tokens: int) -> str:
+    return json.dumps(
+        {
+            "type": "session.usage_record",
+            "timestamp": timestamp,
+            "data": {
+                "usage": {
+                    "inputTokens": input_tokens,
+                    "outputTokens": output_tokens,
+                    "cacheReadTokens": input_tokens // 2,
+                    "cacheWriteTokens": input_tokens // 4,
+                    "content": "private prompt must not be copied",
                 }
             },
         }
@@ -71,6 +89,8 @@ def test_missing_snapshot_is_not_reported_as_zero(tmp_path, monkeypatch):
     assert provider.windows[0].percent is None
     assert provider.windows[0].limit is None
     assert provider.windows[0].confidence == "unknown"
+    assert provider.windows[1].id == "copilot_activity"
+    assert provider.windows[1].confidence == "unknown"
 
 
 def test_invalid_entitlement_is_unknown(tmp_path, monkeypatch):
@@ -134,7 +154,18 @@ def test_a_closed_cycle_is_not_shown_as_the_current_balance(tmp_path, monkeypatc
 
 
 def test_online_quota_comes_from_github(tmp_path, monkeypatch):
+    now = datetime(2026, 10, 31, 15, tzinfo=timezone.utc)
+    events = tmp_path / "session" / "events.jsonl"
+    events.parent.mkdir()
+    events.write_text(
+        _usage_event(now.isoformat(), 120, 30)
+        + "\n"
+        + _usage_event((now - timedelta(days=1)).isoformat(), 1000, 1000)
+        + "\n",
+        encoding="utf-8",
+    )
     monkeypatch.setattr(copilot, "COPILOT_SESSIONS_DIR", tmp_path)
+    monkeypatch.setattr(copilot, "_utcnow", lambda: now)
     monkeypatch.setattr(copilot, "_run_helper", lambda: GITHUB_ANSWER)
 
     provider = copilot.collect({}, allow_network=True)
@@ -147,6 +178,14 @@ def test_online_quota_comes_from_github(tmp_path, monkeypatch):
     assert window.percent == pytest.approx(0.017)
     assert window.used == pytest.approx(3.4)
     assert window.reset_at == "2026-11-01T00:00:00Z"
+    activity = provider.windows[1]
+    assert activity.id == "copilot_activity"
+    assert activity.used == 150
+    assert activity.unit == "tokens"
+    assert activity.metric_kind == "activity"
+    assert activity.confidence == "local_observed"
+    assert activity.source == "Copilot CLI session.usage_record"
+    assert "private prompt" not in activity.model_dump_json()
 
 
 def test_offline_never_asks_github(tmp_path, monkeypatch):
@@ -187,6 +226,34 @@ def test_a_failed_github_read_keeps_the_last_good_value(tmp_path, monkeypatch, a
     assert kept.confidence == "official"
     assert kept.percent == pytest.approx(0.017)
     assert kept.stale_since == "2026-10-04T09:00:00-03:00"
+
+
+def test_offline_snapshot_does_not_replace_last_official_quota(tmp_path, monkeypatch):
+    now = datetime(2026, 10, 31, 15, tzinfo=timezone.utc)
+    events = tmp_path / "session" / "events.jsonl"
+    events.parent.mkdir()
+    events.write_text(
+        _event("2026-10-31T14:00:00Z", used=128).replace(
+            "2026-09-01T00:00:00Z", "2026-11-01T00:00:00Z"
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(copilot, "COPILOT_SESSIONS_DIR", tmp_path)
+    monkeypatch.setattr(copilot, "_utcnow", lambda: now)
+
+    fresh = copilot.collect({}, allow_network=False)
+    previous_window = copilot._official_window(GITHUB_ANSWER)
+    previous = StatusReport(
+        generated_at="2026-10-31T12:00:00Z",
+        providers=[Provider(id="copilot", label="COPILOT", status="ok", windows=[previous_window])],
+    )
+    merged = collector.merge_preserving(previous, StatusReport(providers=[fresh]))
+    quota = next(w for w in merged.providers[0].windows if w.id == "copilot_chat")
+
+    assert quota.confidence == "official"
+    assert quota.used == pytest.approx(3.4)
+    assert quota.stale_since == previous.generated_at
 
 
 def _fake_gh(tmp_path, body: str, code: int = 0) -> dict[str, str]:
@@ -261,3 +328,59 @@ def test_the_collector_asks_github_only_online(tmp_path, monkeypatch):
     assert calls["n"] == 1
     assert online.network_used is True
     assert online.providers[0].windows[0].confidence == "official"
+
+
+def test_copilot_pro_uses_premium_interactions_when_chat_is_unlimited(tmp_path, monkeypatch):
+    """falsified_by: 2026-11-22, en el código previo `_official_window` solo miraba `chat`
+    y devolvía None cuando `chat.unlimited` era True, degradando Copilot Pro/Pro+."""
+    pro_answer = {
+        "source": "github copilot_internal/user",
+        "plan": "pro",
+        "reset_at": "2026-12-01T00:00:00.000Z",
+        "chat": {"entitlement": 0, "remaining": 0, "percent_remaining": 100.0, "unlimited": True},
+        "premium_interactions": {
+            "entitlement": 300,
+            "remaining": 210,
+            "percent_remaining": 70.0,
+            "unlimited": False,
+        },
+    }
+    monkeypatch.setattr(copilot, "COPILOT_SESSIONS_DIR", tmp_path)
+    monkeypatch.setattr(copilot, "_run_helper", lambda: pro_answer)
+
+    provider = copilot.collect({}, allow_network=True)
+    assert provider.status == "ok"
+    assert provider.plan == "pro"
+    window = provider.windows[0]
+    assert window.id == "copilot_chat"
+    assert window.confidence == "official"
+    assert window.limit == 300.0
+    assert window.used == pytest.approx(90.0)
+    assert window.percent == pytest.approx(0.30)
+
+
+def test_copilot_fully_unlimited_plan_is_ok_not_degraded(tmp_path, monkeypatch):
+    """falsified_by: 2026-11-22, con ambos buckets unlimited=True el código previo
+    marcaba Copilot como degraded ('sin cuota en la respuesta')."""
+    unlimited_answer = {
+        "source": "github copilot_internal/user",
+        "plan": "enterprise",
+        "reset_at": "2026-12-01T00:00:00.000Z",
+        "chat": {"entitlement": 0, "remaining": 0, "percent_remaining": 100.0, "unlimited": True},
+        "premium_interactions": {
+            "entitlement": 0,
+            "remaining": 0,
+            "percent_remaining": 100.0,
+            "unlimited": True,
+        },
+    }
+    monkeypatch.setattr(copilot, "COPILOT_SESSIONS_DIR", tmp_path)
+    monkeypatch.setattr(copilot, "_run_helper", lambda: unlimited_answer)
+
+    provider = copilot.collect({}, allow_network=True)
+    assert provider.status == "ok"
+    assert provider.plan == "enterprise"
+    window = provider.windows[0]
+    assert window.confidence == "official"
+    assert window.percent is None
+    assert "ilimitado" in window.note.lower()

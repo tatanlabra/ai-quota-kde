@@ -144,3 +144,17 @@ def test_codex_legacy_payload_falls_back_to_positional(monkeypatch):
     assert _win(p, "session").used == 53.0
     assert _win(p, "weekly").used == 88.0
     assert p.absent_windows == []
+
+
+def test_codex_exposes_structured_plan_and_keeps_note_after_reset(monkeypatch):
+    """falsified_by: 2026-11-22, en el código previo Provider carecía de `plan` y
+    `windows[0].note == ""` descartaba 'plan plus' cuando la ventana acababa de reiniciarse."""
+    now = int(time.time())
+    snap = _snapshot(50.0, 88.0, now - 10, now + 7 * 86400)
+    monkeypatch.setattr(codex, "_run_helper", lambda: snap)
+
+    p = codex.collect({})
+    sess = _win(p, "session")
+    assert p.plan == "plus"
+    assert "ventana reiniciada" in sess.note
+    assert "plan plus" in sess.note

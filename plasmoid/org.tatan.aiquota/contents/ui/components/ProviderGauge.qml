@@ -14,6 +14,10 @@ DonutGauge {
     iconSource: HudPalette.iconOf(providerKey)
     iconIsMask: HudPalette.iconIsMaskOf(providerKey)
     iconMaskColor: HudPalette.iconColorOf(providerKey)
+    // Segundo +5 % acumulativo solo para los dos logos solicitados:
+    // 1.05 * 1.05 = 1.1025 respecto de la geometría original.
+    iconScale: providerKey === "codex" || providerKey === "gemini" ? 1.1025 : 1.05
+    iconOffsetX: providerKey === "gemini" ? -0.5 : 0
     innerColor: HudPalette.deepOf(providerKey)
     outerColor: HudPalette.accentOf(providerKey)
     amberThreshold: pi.amberThreshold
@@ -21,6 +25,7 @@ DonutGauge {
     singleRing: pi.gaugeSingleRing(providerKey)
     outerFraction: pi.gaugeOuterFraction(providerKey)
     innerFraction: pi.gaugeInnerFraction(providerKey)
+    healthFraction: pi.minQuotaFraction(providerKey)
     hasAuxiliaryData: pi.hasUsableDetailData(providerKey)
     showResetRing: pi.showResetRing && providerKey !== "deepseek"
     resetDaysRemaining: pi.resetDaysRemaining(providerKey)

@@ -47,13 +47,16 @@ def _run_helper() -> dict[str, Any] | None:
 # para que no queden dos cosas llamadas "Claude" indistinguibles en el widget.
 AGY_USAGE_TIMEOUT_S = 20
 
-_ANTIGRAVITY_BUCKETS: tuple[tuple[str, str, str], ...] = (
-    ("gemini-weekly", "antigravity_gemini_weekly", "Antigravity Gemini (7d)"),
-    ("3p-weekly", "antigravity_claude_gpt_weekly", "Antigravity Claude/GPT (7d)"),
+# Cada grupo trae además una ventana de 5 h. La de Gemini es ventana propia para que
+# su dona lea como la de Claude (5h afuera, 7d adentro); la de 3p sigue como nota de
+# su ventana semanal, porque la dona solo tiene dos anillos.
+_ANTIGRAVITY_BUCKETS: tuple[tuple[str, str, str, int | None], ...] = (
+    ("gemini-5h", "antigravity_gemini_5h", "Antigravity Gemini (5h)", None),
+    ("gemini-weekly", "antigravity_gemini_weekly", "Antigravity Gemini (7d)", 7),
+    ("3p-weekly", "antigravity_claude_gpt_weekly", "Antigravity Claude/GPT (7d)", 7),
 )
 
 _ANTIGRAVITY_5H_COMPANION: dict[str, str] = {
-    "gemini-weekly": "gemini-5h",
     "3p-weekly": "3p-5h",
 }
 
@@ -95,7 +98,9 @@ def _usage_buckets(usage: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
     return out
 
 
-def _unavailable_quota_window(window_id: str, label: str, note: str) -> ProviderWindow:
+def _unavailable_quota_window(
+    window_id: str, label: str, note: str, cycle_days: int | None = 7
+) -> ProviderWindow:
     """Placeholder de cuota NO usable, para que el merge preserve el último valor bueno.
 
     metric_kind DEBE ser "quota", nunca "activity": collector.merge_preserving deja pasar
@@ -113,66 +118,133 @@ def _unavailable_quota_window(window_id: str, label: str, note: str) -> Provider
         reset_at=None,
         metric_kind="quota",
         renewal_kind="unknown",
-        cycle_days=7,
+        cycle_days=cycle_days,
         confidence="unknown",
         source="unavailable",
         note=note,
     )
 
 
+def _usage_plan(usage: dict[str, Any] | None) -> str | None:
+    if not isinstance(usage, dict):
+        return None
+    data = (usage.get("command") or {}).get("data")
+    if not isinstance(data, dict):
+        return None
+    for key in ("plan", "plan_type", "tier", "subscription_tier"):
+        val = data.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return None
+
+
+def _dynamic_window_id(bucket_id: str) -> str:
+    slug = "".join(ch if ch.isalnum() else "_" for ch in bucket_id.lower()).strip("_")
+    while "__" in slug:
+        slug = slug.replace("__", "_")
+    return f"antigravity_{slug or 'quota'}"
+
+
+def _build_antigravity_window(
+    window_id: str,
+    label: str,
+    bucket: dict[str, Any],
+    *,
+    cycle_days: int | None,
+    companion: dict[str, Any] | None = None,
+) -> ProviderWindow | None:
+    remaining = bucket.get("remaining_fraction") if isinstance(bucket, dict) else None
+    if not isinstance(remaining, (int, float)) or isinstance(remaining, bool):
+        return None
+    remaining = min(max(float(remaining), 0.0), 1.0)
+    used_fraction = 1.0 - remaining
+    reset_at = bucket.get("reset_time")
+    note_parts: list[str] = []
+    comp_rem = companion.get("remaining_fraction") if isinstance(companion, dict) else None
+    if isinstance(comp_rem, (int, float)) and not isinstance(comp_rem, bool):
+        comp_rem_clamped = min(max(float(comp_rem), 0.0), 1.0)
+        comp_free_pct = round(comp_rem_clamped * 100.0)
+        comp_used_pct = round((1.0 - comp_rem_clamped) * 100.0)
+        note_parts.append(f"ventana 5h: {comp_free_pct}% libre ({comp_used_pct}% usado)")
+    desc = str(bucket.get("description") or "").strip()
+    if desc:
+        note_parts.append(desc)
+    return ProviderWindow(
+        id=window_id,
+        label=label,
+        used=round(used_fraction * 100.0, 2),
+        limit=100.0,
+        unit="percent",
+        percent=used_fraction,
+        # RFC3339 absoluto tal cual lo entrega agy: nunca recalculado desde el
+        # "refreshes in N days" de la descripción, que envejece en la caché.
+        reset_at=reset_at if isinstance(reset_at, str) and reset_at else None,
+        metric_kind="quota",
+        renewal_kind="rolling",
+        cycle_days=cycle_days,
+        confidence="official",
+        source="agy /usage",
+        note=" · ".join(note_parts),
+    )
+
+
 def _antigravity_quota_windows(
     usage: dict[str, Any] | None, unavailable_note: str
-) -> list[ProviderWindow]:
-    """Convierte los buckets de `agy /usage` en ventanas de cuota.
+) -> tuple[list[ProviderWindow], list[str]]:
+    """Convierte los buckets de `agy /usage` en ventanas de cuota + absent_windows.
 
     INVERSIÓN: `remaining_fraction` es la fracción RESTANTE; `percent` del esquema es la
     fracción USADA. Con 0.0 restante la cuota está agotada -> percent = 1.0. Sin invertir,
     el widget pintaría el grupo agotado como si estuviera intacto.
+
+    Cuando `agy /usage` respondió con al menos un bucket válido, cualquier bucket esperado
+    ausente se declara en `absent_windows` (no como placeholder `unavailable`) para evitar
+    fantasmas `stale_since` tras un cambio de plan de Google, y los buckets nuevos no
+    listados se exponen dinámicamente.
     """
     buckets = _usage_buckets(usage)
     windows: list[ProviderWindow] = []
-    for bucket_id, window_id, label in _ANTIGRAVITY_BUCKETS:
+    absent: list[str] = []
+    known_ids = {b[0] for b in _ANTIGRAVITY_BUCKETS} | set(_ANTIGRAVITY_5H_COMPANION.values())
+    has_live_buckets = any(
+        isinstance(b.get("remaining_fraction"), (int, float))
+        and not isinstance(b.get("remaining_fraction"), bool)
+        for b in buckets.values()
+    )
+
+    for bucket_id, window_id, label, cycle_days in _ANTIGRAVITY_BUCKETS:
         bucket = buckets.get(bucket_id)
-        remaining = bucket.get("remaining_fraction") if isinstance(bucket, dict) else None
-        if not isinstance(remaining, (int, float)) or isinstance(remaining, bool):
-            windows.append(_unavailable_quota_window(window_id, label, unavailable_note))
-            continue
-        remaining = min(max(float(remaining), 0.0), 1.0)
-        used_fraction = 1.0 - remaining
-        reset_at = bucket.get("reset_time")
-        note_parts: list[str] = []
         companion_id = _ANTIGRAVITY_5H_COMPANION.get(bucket_id)
         companion = buckets.get(companion_id) if companion_id else None
-        comp_rem = companion.get("remaining_fraction") if isinstance(companion, dict) else None
-        if isinstance(comp_rem, (int, float)) and not isinstance(comp_rem, bool):
-            comp_rem_clamped = min(max(float(comp_rem), 0.0), 1.0)
-            comp_free_pct = round(comp_rem_clamped * 100.0)
-            comp_used_pct = round((1.0 - comp_rem_clamped) * 100.0)
-            note_parts.append(f"ventana 5h: {comp_free_pct}% libre ({comp_used_pct}% usado)")
-        desc = str(bucket.get("description") or "").strip()
-        if desc:
-            note_parts.append(desc)
-        note = " · ".join(note_parts)
-        windows.append(
-            ProviderWindow(
-                id=window_id,
-                label=label,
-                used=round(used_fraction * 100.0, 2),
-                limit=100.0,
-                unit="percent",
-                percent=used_fraction,
-                # RFC3339 absoluto tal cual lo entrega agy: nunca recalculado desde el
-                # "refreshes in N days" de la descripción, que envejece en la caché.
-                reset_at=reset_at if isinstance(reset_at, str) and reset_at else None,
-                metric_kind="quota",
-                renewal_kind="rolling",
-                cycle_days=7,
-                confidence="official",
-                source="agy /usage",
-                note=note,
-            )
+        built = _build_antigravity_window(
+            window_id, label, bucket or {}, cycle_days=cycle_days, companion=companion
         )
-    return windows
+        if built is not None:
+            windows.append(built)
+        elif has_live_buckets:
+            absent.append(window_id)
+        else:
+            windows.append(
+                _unavailable_quota_window(window_id, label, unavailable_note, cycle_days)
+            )
+
+    if has_live_buckets:
+        seen_window_ids = {w.id for w in windows}
+        for bucket_id, bucket in buckets.items():
+            if bucket_id in known_ids:
+                continue
+            win_id = _dynamic_window_id(bucket_id)
+            if win_id in seen_window_ids:
+                continue
+            raw_name = str(bucket.get("name") or bucket_id).strip()
+            label = f"Antigravity {raw_name}" if not raw_name.lower().startswith("antigravity") else raw_name
+            cycle = 7 if ("weekly" in bucket_id.lower() or str(bucket.get("window") or "").lower() == "weekly") else None
+            built = _build_antigravity_window(win_id, label, bucket, cycle_days=cycle)
+            if built is not None:
+                seen_window_ids.add(win_id)
+                windows.append(built)
+
+    return windows, absent
 
 
 def _next_local_midnight_iso() -> str:
@@ -207,8 +279,10 @@ def collect(cfg: dict, allow_network: bool = False) -> Provider:
     ok = raw is not None and "error" not in raw
     # El default es offline: la cuota externa solo se consulta cuando el llamador
     # declara el camino online (`refresh --online`).
-    quota_windows = _antigravity_quota_windows(
-        _run_agy_usage() if allow_network else None,
+    agy_usage = _run_agy_usage() if allow_network else None
+    plan = _usage_plan(agy_usage)
+    quota_windows, absent_windows = _antigravity_quota_windows(
+        agy_usage,
         "modo offline; valor previo se preserva si existe"
         if not allow_network
         else "agy /usage no consultable",
@@ -325,8 +399,10 @@ def collect(cfg: dict, allow_network: bool = False) -> Provider:
             id="gemini",
             label="ANTIGRAVITY / GEMINI",
             status="ok" if (quota_ok or local_ok) else "degraded",
+            plan=plan,
             windows=quota_windows + windows,
             error=None if (quota_ok or local_ok) else "sin registros locales compatibles",
+            absent_windows=absent_windows,
         )
 
     reason = raw.get("error") if isinstance(raw, dict) else "helper no disponible"
@@ -336,6 +412,7 @@ def collect(cfg: dict, allow_network: bool = False) -> Provider:
         # La cuota oficial y el conteo local son fuentes independientes: que el helper
         # local falle no invalida un /usage que sí respondió.
         status="ok" if quota_ok else "degraded",
+        plan=plan,
         windows=quota_windows + [
             ProviderWindow(
                 id="antigravity_activity",
@@ -365,4 +442,5 @@ def collect(cfg: dict, allow_network: bool = False) -> Provider:
             ),
         ],
         error=None if quota_ok else f"antigravity/gemini sin datos ({reason})",
+        absent_windows=absent_windows,
     )

@@ -302,3 +302,33 @@ def test_el_orden_de_anillos_pone_los_modelos_propios_fuera(monkeypatch):
         if w.metric_kind == "quota" and w.percent is not None
     ]
     assert con_percent == ["antigravity_gemini_weekly", "antigravity_claude_gpt_weekly"]
+
+
+def test_missing_bucket_on_healthy_agy_usage_goes_to_absent_windows_and_new_bucket_is_dynamic(monkeypatch):
+    """falsified_by: 2026-11-22, en el código previo `gemini-5h` ausente en USAGE_MEDIDO
+    quedaba como placeholder `unavailable` (congelando stale_since tras un cambio de plan)
+    y los buckets nuevos no conocidos se ignoraban."""
+    payload = json.loads(json.dumps(USAGE_MEDIDO))
+    payload["command"]["data"]["groups"].append(
+        {
+            "name": "Ultra Models",
+            "buckets": [
+                {
+                    "id": "ultra-weekly",
+                    "name": "Ultra Weekly",
+                    "window": "weekly",
+                    "remaining_fraction": 0.4,
+                    "reset_time": "2026-08-24T00:00:00Z",
+                    "description": "Ultra weekly quota",
+                }
+            ],
+        }
+    )
+    provider = _collect_online(monkeypatch, payload)
+    assert _win(provider, "antigravity_gemini_5h") is None
+    assert "antigravity_gemini_5h" in provider.absent_windows
+    extra = _win(provider, "antigravity_ultra_weekly")
+    assert extra is not None
+    assert extra.metric_kind == "quota"
+    assert extra.confidence == "official"
+    assert round(extra.percent, 4) == 0.6

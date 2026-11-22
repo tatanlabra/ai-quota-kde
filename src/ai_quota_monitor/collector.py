@@ -22,6 +22,12 @@ def _fx_staleness_warning(cfg: dict[str, Any]) -> str | None:
         if isinstance(cfg, dict)
         else {}
     )
+    if isinstance(balance_cfg, dict) and "budget_clp" in balance_cfg:
+        try:
+            if float(balance_cfg["budget_clp"] or 0.0) <= 0.0:
+                return None
+        except (TypeError, ValueError):
+            pass
     checked = balance_cfg.get("rates_checked_at")
     if not checked:
         return None
@@ -56,12 +62,24 @@ def merge_preserving(prev: StatusReport | None, fresh: StatusReport) -> StatusRe
         return fresh
 
     prev_windows: dict[tuple[str, str], ProviderWindow] = {}
+    prev_plans: dict[str, str | None] = {}
     for p in prev.providers:
+        prev_plans[p.id] = p.plan
         for w in p.windows:
             if _is_usable(w):
                 prev_windows[(p.id, w.id)] = w
 
     for prov in fresh.providers:
+        prev_plan = prev_plans.get(prov.id)
+        # Si el fetch degradó (p.ej. offline) sin detectar plan, preservar el último plan conocido.
+        if prov.plan is None and prev_plan is not None and prov.status != "ok":
+            prov.plan = prev_plan
+        plan_changed = (
+            prov.status == "ok"
+            and prev_plan is not None
+            and prov.plan is not None
+            and prev_plan.lower() != prov.plan.lower()
+        )
         # El upstream respondió OK y declaró que estas ventanas ya no existen: preservarlas
         # produciría un fantasma congelado (un valor viejo que nunca vuelve a refrescarse).
         absent = set(prov.absent_windows)
@@ -69,8 +87,24 @@ def merge_preserving(prev: StatusReport | None, fresh: StatusReport) -> StatusRe
         seen_ids: set[str] = set()
         for w in prov.windows:
             seen_ids.add(w.id)
-            if _is_usable(w) or w.id in absent:
+            if w.id in absent:
                 merged.append(w)
+                continue
+            if _is_usable(w):
+                old = prev_windows.get((prov.id, w.id))
+                if (
+                    not plan_changed
+                    and old is not None
+                    and w.metric_kind == "quota"
+                    and old.metric_kind == "quota"
+                    and old.confidence == "official"
+                    and w.confidence != "official"
+                ):
+                    kept = old.model_copy(deep=True)
+                    kept.stale_since = old.stale_since or prev.generated_at
+                    merged.append(kept)
+                else:
+                    merged.append(w)
                 continue
             # La actividad local es una observación de una ventana diaria, no una
             # cuota persistente. Si hoy no hay una fuente compatible, conservar el
@@ -79,7 +113,7 @@ def merge_preserving(prev: StatusReport | None, fresh: StatusReport) -> StatusRe
                 merged.append(w)
                 continue
             old = prev_windows.get((prov.id, w.id))
-            if old is not None:
+            if old is not None and not plan_changed:
                 kept = old.model_copy(deep=True)
                 kept.stale_since = old.stale_since or prev.generated_at
                 merged.append(kept)
@@ -89,7 +123,8 @@ def merge_preserving(prev: StatusReport | None, fresh: StatusReport) -> StatusRe
         # ventana ausente se retiró y no debe revivir desde una caché de otro esquema.
         # Solo un proveedor degradado puede haber omitido ventanas por un fallo puntual,
         # o uno sano las que declaró no haber consultado esta vez (skipped_windows).
-        skipped = set(prov.skipped_windows)
+        # Si cambió el plan detectado, no arrastrar ventanas heredadas del plan anterior.
+        skipped = set() if plan_changed else set(prov.skipped_windows)
         if prov.status != "ok" or skipped:
             for (pid, wid), old in prev_windows.items():
                 if pid != prov.id or wid in seen_ids or wid in absent:
@@ -211,6 +246,18 @@ def _offline_codex() -> Provider:
         "codex",
         "CODEX",
         [
+            ProviderWindow(
+                id="session",
+                label="Session (5h)",
+                used=0.0,
+                unit="percent",
+                percent=None,
+                metric_kind="quota",
+                renewal_kind="unknown",
+                confidence="unknown",
+                source="unavailable",
+                note="modo offline; valor previo se preserva si existe",
+            ),
             ProviderWindow(
                 id="weekly",
                 label="Weekly (7d)",

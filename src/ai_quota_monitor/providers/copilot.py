@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +31,19 @@ def _parse_utc(value: Any) -> datetime | None:
     return stamp if stamp.tzinfo is not None else None
 
 
+def _month_cycle_days(reset: datetime | None) -> int | None:
+    if reset is None:
+        return None
+    utc_reset = reset.astimezone(timezone.utc)
+    if utc_reset.day == 1:
+        prev_last = utc_reset - timedelta(days=1)
+        prev_first = prev_last.replace(day=1)
+        days = (utc_reset.date() - prev_first.date()).days
+        if days > 7:
+            return days
+    return 30
+
+
 def _run_helper() -> dict[str, Any] | None:
     """El helper consulta GitHub con `gh api`; solo el helper toca credenciales."""
     if not HELPER_COPILOT.exists():
@@ -51,26 +64,43 @@ def _run_helper() -> dict[str, Any] | None:
         return None
 
 
-def _official_window(raw: Any) -> ProviderWindow | None:
-    chat = raw.get("chat") if isinstance(raw, dict) else None
-    if not isinstance(chat, dict) or chat.get("unlimited") is True:
+def _parse_plan(raw: Any) -> str | None:
+    if not isinstance(raw, dict):
         return None
-    entitlement = chat.get("entitlement")
+    value = raw.get("plan")
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def _finite_official_bucket(
+    bucket: Any,
+    *,
+    window_id: str,
+    label: str,
+    reset: datetime | None,
+    plan: str | None,
+) -> ProviderWindow | None:
+    if not isinstance(bucket, dict) or bucket.get("unlimited") is True:
+        return None
+    entitlement = bucket.get("entitlement")
     if not _is_number(entitlement) or entitlement <= 0:
         return None
     # percent_remaining trae decimales que `remaining` redondea: con la facturacion por
     # tokens una consulta puede costar 0,33 solicitudes (98,3 % libre con remaining=196).
-    if _is_number(chat.get("percent_remaining")):
-        free = chat["percent_remaining"] / 100
-    elif _is_number(chat.get("remaining")):
-        free = chat["remaining"] / entitlement
+    if _is_number(bucket.get("percent_remaining")):
+        free = bucket["percent_remaining"] / 100
+    elif _is_number(bucket.get("remaining")):
+        free = bucket["remaining"] / entitlement
     else:
         return None
     free = min(max(free, 0.0), 1.0)
-    reset = _parse_utc(raw.get("reset_at"))
+    note = "saldo de la cuenta en GitHub: incluye CLI, VS Code y web"
+    if plan:
+        note = f"plan {plan} · {note}"
     return ProviderWindow(
-        id="copilot_chat",
-        label="AI Credits / Premium requests",
+        id=window_id,
+        label=label,
         used=round(entitlement * (1 - free), 2),
         limit=float(entitlement),
         unit="requests",
@@ -78,10 +108,72 @@ def _official_window(raw: Any) -> ProviderWindow | None:
         reset_at=reset.astimezone(timezone.utc).isoformat().replace("+00:00", "Z") if reset else None,
         metric_kind="quota",
         renewal_kind="calendar_cutoff",
+        cycle_days=_month_cycle_days(reset),
         confidence="official",
         source=OFFICIAL_SOURCE,
-        note="saldo de la cuenta en GitHub: incluye CLI, VS Code y web",
+        note=note,
     )
+
+
+def _official_windows(raw: Any) -> list[ProviderWindow] | None:
+    if not isinstance(raw, dict):
+        return None
+    plan = _parse_plan(raw)
+    reset = _parse_utc(raw.get("reset_at"))
+    chat = raw.get("chat")
+    premium = raw.get("premium_interactions")
+
+    # Copilot Pro / Pro+ / Business dejan `chat.unlimited=True` y mueven el cupo real
+    # a `premium_interactions`; en Free/Individual el cupo activo vive en `chat`.
+    prem_win = _finite_official_bucket(
+        premium,
+        window_id="copilot_chat",
+        label="AI Credits / Premium requests",
+        reset=reset,
+        plan=plan,
+    )
+    chat_win = _finite_official_bucket(
+        chat,
+        window_id="copilot_chat" if prem_win is None else "copilot_chat_secondary",
+        label="AI Credits / Premium requests" if prem_win is None else "Copilot Chat",
+        reset=reset,
+        plan=plan,
+    )
+    found = [w for w in (prem_win, chat_win) if w is not None]
+    if found:
+        return found
+
+    # Plan genuinamente ilimitado: ambos buckets declaran unlimited=True.
+    if (
+        isinstance(chat, dict)
+        and chat.get("unlimited") is True
+        and isinstance(premium, dict)
+        and premium.get("unlimited") is True
+    ):
+        note = f"plan {plan} · ilimitado" if plan else "ilimitado"
+        return [
+            ProviderWindow(
+                id="copilot_chat",
+                label="AI Credits / Premium requests",
+                used=0.0,
+                limit=None,
+                unit="requests",
+                percent=None,
+                reset_at=reset.astimezone(timezone.utc).isoformat().replace("+00:00", "Z") if reset else None,
+                metric_kind="quota",
+                renewal_kind="calendar_cutoff" if reset else "none",
+                cycle_days=_month_cycle_days(reset),
+                confidence="official",
+                source=OFFICIAL_SOURCE,
+                note=note,
+            )
+        ]
+    return None
+
+
+def _official_window(raw: Any) -> ProviderWindow | None:
+    windows = _official_windows(raw)
+    return windows[0] if windows else None
 
 
 def _event_files() -> list[Path]:
@@ -114,6 +206,74 @@ def _latest_snapshot() -> dict[str, Any] | None:
     return latest[1] if latest else None
 
 
+def _daily_activity() -> ProviderWindow:
+    now = _utcnow().astimezone()
+    today = now.date()
+    input_tokens = 0
+    output_tokens = 0
+    responses = 0
+
+    for path in _event_files():
+        try:
+            with path.open(encoding="utf-8", errors="replace") as stream:
+                for line in stream:
+                    try:
+                        event = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(event, dict) or event.get("type") != "session.usage_record":
+                        continue
+                    timestamp = _parse_utc(event.get("timestamp"))
+                    if timestamp is None or timestamp.astimezone().date() != today:
+                        continue
+                    data = event.get("data")
+                    usage = data.get("usage") if isinstance(data, dict) else None
+                    if not isinstance(usage, dict):
+                        continue
+                    values = (usage.get("inputTokens"), usage.get("outputTokens"))
+                    if any(
+                        not isinstance(value, int) or isinstance(value, bool) or value < 0
+                        for value in values
+                    ):
+                        continue
+                    input_tokens += int(values[0])
+                    output_tokens += int(values[1])
+                    responses += 1
+        except OSError:
+            continue
+
+    if responses:
+        reset = datetime.combine(today + timedelta(days=1), datetime.min.time()).astimezone()
+        return ProviderWindow(
+            id="copilot_activity",
+            label="Copilot CLI (today)",
+            used=float(input_tokens + output_tokens),
+            limit=None,
+            unit="tokens",
+            percent=None,
+            reset_at=reset.isoformat(),
+            metric_kind="activity",
+            renewal_kind="calendar_cutoff",
+            confidence="local_observed",
+            source="Copilot CLI session.usage_record",
+            note=f"{input_tokens} input + {output_tokens} output tokens en {responses} respuestas",
+        )
+
+    return ProviderWindow(
+        id="copilot_activity",
+        label="Copilot CLI (today)",
+        used=0.0,
+        limit=None,
+        unit="tokens",
+        percent=None,
+        metric_kind="activity",
+        renewal_kind="unknown",
+        confidence="unknown",
+        source="unavailable",
+        note="sin registros locales de tokens hoy",
+    )
+
+
 def _window(snapshot: dict[str, Any]) -> ProviderWindow | None:
     entitlement = snapshot.get("entitlementRequests")
     used = snapshot.get("usedRequests")
@@ -140,6 +300,7 @@ def _window(snapshot: dict[str, Any]) -> ProviderWindow | None:
         reset_at=reset_at if isinstance(reset_at, str) else None,
         metric_kind="quota",
         renewal_kind="calendar_cutoff",
+        cycle_days=_month_cycle_days(_parse_utc(reset_at)),
         confidence="local_observed",
         source="Copilot CLI quotaSnapshots",
         note="saldo observado desde la última respuesta de Copilot",
@@ -147,12 +308,21 @@ def _window(snapshot: dict[str, Any]) -> ProviderWindow | None:
 
 
 def collect(cfg: dict, allow_network: bool = False) -> Provider:
+    activity = _daily_activity()
     official_error = None
+    plan: str | None = None
     if allow_network:
         raw = _run_helper()
-        window = _official_window(raw)
-        if window is not None:
-            return Provider(id="copilot", label="COPILOT", status="ok", windows=[window])
+        plan = _parse_plan(raw)
+        official = _official_windows(raw)
+        if official is not None:
+            return Provider(
+                id="copilot",
+                label="COPILOT",
+                status="ok",
+                plan=plan,
+                windows=[*official, activity],
+            )
         official_error = "sin cuota en la respuesta"
         if isinstance(raw, dict) and raw.get("error"):
             official_error = raw["error"]
@@ -160,8 +330,14 @@ def collect(cfg: dict, allow_network: bool = False) -> Provider:
             official_error = "helper no disponible"
 
     snapshots = _latest_snapshot()
-    snapshot = snapshots.get("chat") if isinstance(snapshots, dict) else None
-    window = _window(snapshot) if isinstance(snapshot, dict) else None
+    window = None
+    if isinstance(snapshots, dict):
+        for key in ("premium_interactions", "chat"):
+            candidate = snapshots.get(key)
+            if isinstance(candidate, dict):
+                window = _window(candidate)
+                if window is not None:
+                    break
     reason = "sin snapshot local de cuota"
     if window is not None:
         # Un snapshot cuyo reinicio ya paso es el saldo de un ciclo cerrado, no el de
@@ -192,7 +368,7 @@ def collect(cfg: dict, allow_network: bool = False) -> Provider:
             id="copilot",
             label="COPILOT",
             status="degraded",
-            windows=[placeholder],
+            windows=[placeholder, activity],
             error=reason,
         )
 
@@ -200,6 +376,6 @@ def collect(cfg: dict, allow_network: bool = False) -> Provider:
         id="copilot",
         label="COPILOT",
         status="degraded" if official_error is not None else "ok",
-        windows=[window],
+        windows=[window, activity],
         error=f"GitHub: {official_error}" if official_error is not None else None,
     )

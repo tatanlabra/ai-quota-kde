@@ -36,6 +36,9 @@ class Provider(BaseModel):
     id: str
     label: str
     status: Literal["ok", "error", "degraded"] = "ok"
+    # Plan o tier detectado desde la fuente oficial (p.ej. "plus", "pro", "max", "individual").
+    # Opcional y retrocompatible; permite al HUD y a consumidores externos detectar cambios de plan.
+    plan: str | None = None
     windows: list[ProviderWindow] = Field(default_factory=list)
     error: str | None = None
     # Ventanas canónicas que el upstream, respondiendo OK, declara inexistentes para

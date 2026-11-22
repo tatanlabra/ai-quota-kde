@@ -19,6 +19,7 @@ Item {
 
     property real outerFraction: -1
     property real innerFraction: -1
+    property real healthFraction: -1
     property bool singleRing: false
     property bool stale: false
     // Mantiene la identidad legible para actividad o saldo sin porcentaje.
@@ -33,13 +34,11 @@ Item {
     property url iconSource: ""          // logo del proveedor (PNG/SVG); tiene prioridad sobre label
     property bool iconIsMask: false      // true = recolorear (SVG monocromo); false = color original
     property color iconMaskColor: HudPalette.text
-    // Fracción del cuadrado inscrito en la apertura central. 1.0 es el máximo
-    // geométrico: la semidiagonal del recuadro del icono dividida por
-    // apertureRadius vale exactamente iconScale, así que con 1.0 la esquina cae
-    // sobre la circunferencia de apertura y no queda holgura oculta. Aún así no
-    // roza el anillo: apertureRadius ya descuenta ringWidth/2 - 1, y los logos
-    // son siluetas centradas que no llenan sus esquinas.
-    property real iconScale: 1.0
+    // Escala del logo respecto del cuadrado inscrito base. El +5 % consume el aire
+    // residual que queda tras engrosar los anillos, sin alcanzar su borde interno;
+    // el gate nativo comprueba incluso la esquina del recuadro, no solo la silueta.
+    property real iconScale: 1.05
+    property real iconOffsetX: 0
     property string iconFontFamily: HudPalette.glyphFont
     // Identidad de proveedor en dos tonos: interno oscuro / externo claro.
     property color innerColor: HudPalette.fallbackAccent
@@ -64,6 +63,7 @@ Item {
     // Peor fracción libre visible (la más crítica) → color semántico de salud.
     readonly property real _minFrac: {
         var best = 2
+        if (healthFraction >= 0 && healthFraction < best) best = healthFraction
         if (outerFraction >= 0 && outerFraction < best) best = outerFraction
         if (!singleRing && innerFraction >= 0 && innerFraction < best) best = innerFraction
         return best <= 1 ? best : -1
@@ -80,18 +80,28 @@ Item {
     // fitted in the inscribed square, so even their corners cannot touch a ring.
     readonly property real diameter: Math.min(width, height)
     readonly property bool hasResetRing: showResetRing && resetDaysRemaining >= 0
-    // Trazo ligeramente mas ancho para que el arco se lea de un vistazo en el panel,
-    // donde la dona mide unos 34 px. Ensanchar el anillo encoge la apertura central y
-    // con ella el icono, asi que el hueco se recupera apretando el gap entre anillos:
-    // linea +9 %, icono +3 % y los dos anillos siguen distinguiendose.
+    // Anillos y logos crecen 5 %. El borde exterior queda fijo; reducir 5 % solo el
+    // espacio ENTRE los anillos recupera la holgura necesaria en la apertura sin
+    // acercar el anillo exterior al aro segmentado de reinicio.
+    readonly property real ringScale: 1.05
     readonly property real resetWidth: Math.max(1, diameter * 0.032)
-    readonly property real ringWidth: Math.max(1.2, diameter * 0.060)
-    readonly property real ringGap: Math.max(1, diameter * 0.032)
-    readonly property real outerRadius: diameter / 2 - 1 - ringWidth / 2
-        - (hasResetRing ? resetWidth + ringGap : 0)
+    readonly property real _baseRingWidth: Math.max(1.2, diameter * 0.060)
+    readonly property real ringWidth: _baseRingWidth * ringScale
+    readonly property real _baseRingGap: Math.max(1, diameter * 0.032)
+    readonly property real _ringOuterEdge: diameter / 2 - 1
+        - (hasResetRing ? resetWidth + _baseRingGap : 0)
+    readonly property real _baseApertureRadius: Math.max(0,
+        _ringOuterEdge - (singleRing ? _baseRingWidth : 2 * _baseRingWidth + _baseRingGap) - 1)
+    // Codex y Gemini usan 1.1025. El gap se reduce solo lo necesario para que
+    // incluso la esquina de ese recuadro conserve 0,02 px de aire; nunca baja de 1 px.
+    readonly property real ringGap: singleRing ? _baseRingGap * 0.95 : Math.max(1, Math.min(
+        _baseRingGap * 0.95,
+        _ringOuterEdge - 2 * ringWidth - _baseApertureRadius * iconScale - 0.02))
+    readonly property real outerRadius: _ringOuterEdge - ringWidth / 2
     readonly property real innerRadius: outerRadius - ringWidth - ringGap
-    readonly property real apertureRadius: Math.max(0,
-        (singleRing ? outerRadius : innerRadius) - ringWidth / 2 - 1)
+    readonly property real apertureRadius: Math.max(0, Math.min(
+        _baseApertureRadius,
+        _ringOuterEdge - (singleRing ? ringWidth : 2 * ringWidth + ringGap)))
     readonly property real contentSize: apertureRadius * Math.SQRT2
 
     // Una sola clave de repintado: el Canvas se redibuja cuando cambia algo que se ve,
@@ -209,12 +219,14 @@ Item {
 
     Kirigami.Icon {
         visible: gauge.centerText === "" && String(gauge.iconSource) !== ""
-        anchors.centerIn: parent
+        // anchors.centerIn redondea el origen y desplaza hasta medio pixel un
+        // recuadro fraccional. Las coordenadas explícitas conservan el centro exacto.
+        x: (parent.width - width) / 2 + gauge.iconOffsetX
+        y: (parent.height - height) / 2
         objectName: "providerIcon"
         // Sin Math.min: ese techo silencioso recortaba cualquier valor > 1 sin
-        // avisar, y con ello desactivaba el propio invariante que protege la
-        // contención (hypot(w,h)/2 <= apertureRadius, en test_qml_layout_runtime).
-        // Un iconScale: 1.10 salía verde. Ahora pone rojas las 15 combinaciones.
+        // avisar. El gate exige tanto la escala exacta por proveedor como la
+        // contención de la esquina frente al borde interno de los anillos.
         width: gauge.contentSize * gauge.iconScale
         height: width
         source: gauge.iconSource

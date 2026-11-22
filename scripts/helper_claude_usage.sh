@@ -45,26 +45,28 @@ _rate_limited() {
   OAUTH="{\"error\":\"rate_limited\",\"retry_after_until\":$UNTIL}"
 }
 
-# Imprime una línea de cuatro campos: «TOKEN <token> - <vence_login>», «ERR <código>
-# <retry_after> <vence_login>» o, con $1=0, «NONE - - <vence_login>» sin tocar la red.
+# Imprime una línea de cinco campos: «TOKEN <token> - <vence_login> <plan>», «ERR <código>
+# <retry_after> <vence_login> <plan>» o, con $1=0, «NONE - - <vence_login> <plan>» sin tocar la red.
 # Con el login de Claude Code un token vencido es token_expired: solo Claude Code lo renueva.
 # Con el login propio, renueva y guarda antes de devolver el token nuevo.
 _read_token() {
   python3 - "$CREDS" "$OWN" "$1" <<'PY'
-import fcntl, json, os, subprocess, sys, tempfile, time
+import fcntl, json, os, re, subprocess, sys, tempfile, time
 
 # Ruta, client_id (público, el de Claude Code: es el que emite el login) y cuerpo medidos
 # en el binario de Claude Code 2.1.289 (activos/ai_quota_widget_ios/AGENTS.md).
 TOKEN_URL = "https://platform.claude.com/v1/oauth/token"
 CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
 AHEAD = 300  # renovar 5 min antes de que venza
+PLAN_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 
 path, own, need = sys.argv[1], sys.argv[2] == "1", sys.argv[3] == "1"
 login_exp = None
+plan_name = None
 
 
 def say(kind, value=None, ra=None):
-    print(" ".join("-" if v in (None, "") else str(v) for v in (kind, value, ra, login_exp)), end="")
+    print(" ".join("-" if v in (None, "") else str(v) for v in (kind, value, ra, login_exp, plan_name)), end="")
     sys.exit(0)
 
 
@@ -76,6 +78,15 @@ def load():
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
     return data, data["claudeAiOauth"]
+
+
+def extract_plan(o):
+    raw_sub = o.get("subscriptionType")
+    if isinstance(raw_sub, str):
+        cleaned = raw_sub.strip()
+        if PLAN_RE.fullmatch(cleaned):
+            return cleaned
+    return None
 
 
 def fresh(o):
@@ -90,6 +101,7 @@ try:
 except Exception:
     say("ERR", "empty_token")
 
+plan_name = extract_plan(o)
 if own and isinstance(o.get("refreshTokenExpiresAt"), (int, float)):
     login_exp = int(secs(o["refreshTokenExpiresAt"]))
 if not need:
@@ -216,6 +228,7 @@ if [[ -r "$BACKOFF" ]]; then read -r UNTIL < "$BACKOFF" || true; fi
 # ── OAuth usage (porcentaje oficial 5h/7d) ──────────────────────────────────
 OAUTH='{"error":"credentials_not_found"}'
 LOGIN_EXP=-
+PLAN_NAME=-
 if [[ "${AIQ_CLAUDE_SKIP_OAUTH:-}" == "1" ]] || (( NOW < UNTIL )); then
   if [[ "${AIQ_CLAUDE_SKIP_OAUTH:-}" == "1" ]]; then
     # El colector ya tiene el % fresco de la statusline de Claude Code: sin red.
@@ -223,14 +236,15 @@ if [[ "${AIQ_CLAUDE_SKIP_OAUTH:-}" == "1" ]] || (( NOW < UNTIL )); then
   else
     OAUTH="{\"error\":\"rate_limited\",\"retry_after_until\":$UNTIL}"
   fi
-  if (( OWN )); then
+  if [[ -f "$CREDS" ]]; then
     set -f; F=($(_read_token 0 2>/dev/null || true)); set +f
     LOGIN_EXP="${F[3]:--}"
+    PLAN_NAME="${F[4]:--}"
   fi
 elif [[ -f "$CREDS" ]]; then
   # Sin here-strings: bash puede respaldarlos en un archivo temporal, y aquí va el token.
   set -f; F=($(_read_token 1 2>/dev/null || true)); set +f
-  STATE="${F[0]:-ERR}"; VALUE="${F[1]:-empty_token}"; LOGIN_EXP="${F[3]:--}"
+  STATE="${F[0]:-ERR}"; VALUE="${F[1]:-empty_token}"; LOGIN_EXP="${F[3]:--}"; PLAN_NAME="${F[4]:--}"
   if [[ "$STATE" == "TOKEN" ]]; then
     # Capturamos cuerpo + código HTTP para distinguir 429 (rate limit) de 401/403
     # (token rechazado) y de fallos de red. La usage endpoint limita agresivamente.
@@ -268,8 +282,8 @@ if command -v ccusage >/dev/null 2>&1; then
 fi
 
 # ── Fusión: OAuth + bloque activo de ccusage ────────────────────────────────
-OAUTH_JSON="$OAUTH" CCUSAGE_JSON="$CCUSAGE" CRED_KIND="$KIND" LOGIN_EXP="$LOGIN_EXP" python3 <<'PY'
-import json, os
+OAUTH_JSON="$OAUTH" CCUSAGE_JSON="$CCUSAGE" CRED_KIND="$KIND" LOGIN_EXP="$LOGIN_EXP" PLAN_NAME="$PLAN_NAME" python3 <<'PY'
+import json, os, re
 
 def _load(s):
     try:
@@ -284,6 +298,9 @@ out = oauth if isinstance(oauth, dict) else {"error": "oauth_invalid"}
 out["credentials"] = os.environ.get("CRED_KIND", "claude_code")
 if os.environ.get("LOGIN_EXP", "").isdigit():
     out["login_expires_at"] = int(os.environ["LOGIN_EXP"])
+raw_plan = os.environ.get("PLAN_NAME", "").strip()
+if raw_plan and raw_plan != "-" and re.fullmatch(r"[A-Za-z0-9_-]{1,32}", raw_plan):
+    out["plan"] = raw_plan
 
 cc = _load(os.environ.get("CCUSAGE_JSON", "null"))
 if isinstance(cc, dict):

@@ -71,8 +71,62 @@ def test_text_stays_within_its_column_and_viewport(surface, width, scale):
     assert len(result["icons"]) == expected_icons, result
     for icon in result["icons"]:
         assert icon["source"] and icon["width"] > 0, icon
+        # El +5 % se aplica hacia adentro. El borde exterior y el recuadro base del
+        # icono no cambian: primero se consume parte del pixel de aire que separa
+        # el recuadro de los anillos; solo una escala mayor podria forzar el clamp.
+        assert icon["ring_scale"] == pytest.approx(1.05), icon
+        assert icon["ring_width"] == pytest.approx(
+            icon["base_ring_width"] * 1.05
+        ), icon
+        expected_scale = 1.1025 if icon["provider"] in ("codex", "gemini") else 1.05
+        assert icon["icon_scale"] == pytest.approx(expected_scale), icon
+        base_aperture = max(
+            0,
+            icon["ring_outer_edge"]
+            - (
+                icon["base_ring_width"]
+                if icon["single_ring"]
+                else 2 * icon["base_ring_width"] + icon["base_ring_gap"]
+            )
+            - 1,
+        )
+        expected_gap = icon["base_ring_gap"] * 0.95
+        if not icon["single_ring"]:
+            expected_gap = max(
+                1,
+                min(
+                    expected_gap,
+                    icon["ring_outer_edge"]
+                    - 2 * icon["ring_width"]
+                    - base_aperture * expected_scale
+                    - 0.02,
+                ),
+            )
+        assert icon["ring_gap"] == pytest.approx(expected_gap), icon
+        assert icon["content_size"] == pytest.approx(
+            base_aperture * math.sqrt(2), abs=0.01
+        ), icon
+        # Decisión humana 2026-10-29: Codex y Gemini crecen otro 5 % acumulativo;
+        # Gemini se desplaza 0,5 px lógicos a la izquierda. Los demás conservan
+        # escala y centro geométrico.
+        assert icon["width"] == pytest.approx(
+            icon["content_size"] * expected_scale
+        ), icon
+        assert icon["height"] == pytest.approx(icon["width"]), icon
+        expected_dx = -0.5 if icon["provider"] == "gemini" else 0
+        assert icon["center_dx"] == pytest.approx(expected_dx, abs=0.01), icon
+        assert icon["center_dy"] == pytest.approx(0, abs=0.01), icon
+        actual_inner_edge = icon["ring_outer_edge"] - (
+            icon["ring_width"]
+            if icon["single_ring"]
+            else 2 * icon["ring_width"] + icon["ring_gap"]
+        )
+        assert actual_inner_edge > icon["aperture"], icon
+        # El recuadro crece dentro del aire que dejó el engrosado de anillos: incluso
+        # su esquina más lejana debe quedar antes del borde interno del anillo.
         assert (
-            math.hypot(icon["width"], icon["height"]) / 2 <= icon["aperture"] + 0.01
+            math.hypot(icon["width"], icon["height"]) / 2
+            < actual_inner_edge
         ), icon
     if surface != "compact":
         assert result["metric_fonts"] and min(result["metric_fonts"]) >= 10, result

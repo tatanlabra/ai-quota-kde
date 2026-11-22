@@ -153,12 +153,16 @@ def _ccusage_window(cc: dict[str, Any]) -> ProviderWindow:
 def collect(cfg: dict) -> Provider:
     now = time.time()
     snap = _statusline_snapshot(now)
-    snap_fresh = snap is not None and now - snap["captured_at"] <= STATUSLINE_FRESH_SECONDS
+    snap_fresh = (snap is not None and all(key in snap for key in ("five_hour", "seven_day"))
+                  and now - snap["captured_at"] <= STATUSLINE_FRESH_SECONDS)
     # Con la statusline al día no se consulta el endpoint: limita por token y cada 429
     # trae retry-after de 1 h (medido el 2026-10-03), que además deja sin datos al
     # /usage del propio Claude Code.
     raw = _run_helper(skip_oauth=snap_fresh)
-    network_ok = raw is not None and "error" not in raw
+    network_ok = (raw is not None and "error" not in raw
+                  and all(isinstance(raw.get(key), dict)
+                          and isinstance(raw[key].get("utilization"), (int, float))
+                          for key in ("five_hour", "seven_day")))
 
     if raw is not None and isinstance(raw.get("five_hour"), dict):
         windows = [
@@ -226,7 +230,16 @@ def collect(cfg: dict) -> Provider:
     login_exp = raw.get("login_expires_at") if isinstance(raw, dict) else None
     if isinstance(login_exp, (int, float)) and login_exp - now < LOGIN_WARN_SECONDS:
         day = datetime.fromtimestamp(login_exp).strftime("%d-%m %H:%M")
-        windows[0].note = " · ".join(filter(None, [windows[0].note, f"login del widget vence {day}"]))
+        login_msg = (
+            f"login del widget vencido el {day}"
+            if login_exp <= now
+            else f"login del widget vence {day}"
+        )
+        windows[0].note = " · ".join(filter(None, [windows[0].note, login_msg]))
+
+    plan = None
+    if isinstance(raw, dict) and isinstance(raw.get("plan"), str) and raw["plan"].strip():
+        plan = raw["plan"].strip()
 
     ok = network_ok or snap_fresh
     error = None
@@ -237,12 +250,18 @@ def collect(cfg: dict) -> Provider:
         if code == "rate_limited" and retry_at:
             error = f"rate limit de la API — próximo intento {retry_at[11:16]}"
 
+    absent_windows: list[str] = []
+    if network_ok and not (extra and extra.get("is_enabled")):
+        absent_windows.append("usd")
+
     return Provider(
         id="claude",
         label="CLAUDE",
         status="ok" if ok else "degraded",
+        plan=plan,
         windows=windows,
         error=error,
+        absent_windows=absent_windows,
         # Sin llamada al endpoint no hay saldo USD nuevo: que el merge conserve el previo.
         skipped_windows=["usd"] if snap_fresh and not network_ok else [],
     )

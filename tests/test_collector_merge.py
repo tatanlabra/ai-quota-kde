@@ -240,3 +240,28 @@ def test_healthy_run_without_skip_still_retires_missing_window():
 
     merged = merge_preserving(prev, fresh)
     assert all(w.id != "usd" for w in merged.providers[0].windows)
+
+
+def test_plan_change_invalidates_stale_windows_from_previous_tier():
+    """falsified_by: 2026-11-22, en el código previo `merge_preserving` arrastraba
+    `skipped_windows` (ej. `usd`) del plan anterior incluso al cambiar `Provider.plan`."""
+    usd = ProviderWindow(id="usd", label="USD", used=12.0, limit=30.0, unit="usd",
+                         percent=0.4, confidence="official", source="api")
+    prev_p = _good_claude()
+    prev_p.plan = "max"
+    prev_p.windows.append(usd)
+    prev = StatusReport(generated_at="2026-11-21T10:00:00-03:00", providers=[prev_p])
+
+    fresh_p = _good_claude()
+    fresh_p.plan = "pro"
+    fresh_p.skipped_windows = ["usd"]
+    fresh = StatusReport(generated_at="2026-11-22T10:00:00-03:00", providers=[fresh_p])
+
+    merged = merge_preserving(prev, fresh)
+    assert all(w.id != "usd" for w in merged.providers[0].windows)
+
+
+def test_offline_codex_includes_session_placeholder():
+    """falsified_by: 2026-11-22, `_offline_codex` solo emitía weekly y credits."""
+    p = collector._offline_codex()
+    assert [w.id for w in p.windows] == ["session", "weekly", "credits"]

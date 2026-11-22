@@ -43,7 +43,7 @@ Item {
                 Text {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
-                    text: tooltip.pi.providerDisplayName(tooltip.providerKey)
+                    text: tooltip.pi.providerHeaderTitle(tooltip.providerKey)
                     color: HudPalette.accentOf(tooltip.providerKey)
                     font.family: HudPalette.displaySoft
                     font.pointSize: HudPalette.fs(1.1)
@@ -61,7 +61,7 @@ Item {
             }
         }
         Repeater {
-            model: tooltip.pi.detailWindows(tooltip.providerKey)
+            model: tooltip.pi.tooltipWindows(tooltip.providerKey)
             delegate: MetricLine {
                 required property string modelData
                 pi: tooltip.pi

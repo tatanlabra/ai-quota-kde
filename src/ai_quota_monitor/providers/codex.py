@@ -196,10 +196,12 @@ def collect(cfg: dict) -> Provider:
             pass
 
     # Notas en la ventana de sesión: plan + aviso si es fallback CLI/stale.
+    plan: str | None = None
     if ok:
         parts: list[str] = []
-        plan = raw.get("plan_type")
-        if plan:
+        raw_plan = raw.get("plan_type")
+        if isinstance(raw_plan, str) and raw_plan.strip():
+            plan = raw_plan.strip()
             parts.append(f"plan {plan}")
         if src_kind == "rollout":
             parts.append("fallback CLI (sin Cloud)")
@@ -212,8 +214,9 @@ def collect(cfg: dict) -> Provider:
                         parts.append(f"snapshot {age // 3600}h atrás")
                 except (ValueError, AttributeError):
                     pass
-        if parts and windows and windows[0].note == "":
-            windows[0].note = "; ".join(parts)
+        if parts and windows:
+            existing = windows[0].note.strip()
+            windows[0].note = "; ".join([existing, *parts]) if existing else "; ".join(parts)
 
     error = None
     if not ok:
@@ -224,6 +227,7 @@ def collect(cfg: dict) -> Provider:
         id="codex",
         label="CODEX",
         status="ok" if ok else "degraded",
+        plan=plan,
         windows=windows,
         error=error,
         absent_windows=absent,
