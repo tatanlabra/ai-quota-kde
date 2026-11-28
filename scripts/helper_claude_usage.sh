@@ -8,6 +8,9 @@
 set -euo pipefail
 
 CACHE="$HOME/.cache/ai-quota-monitor"
+# Cloudflare delante de platform.claude.com/v1/oauth/token responde 429 sin retry-after
+# al User-Agent por defecto de curl (medido el 2026-11-27). Un User-Agent propio pasa al origen.
+USER_AGENT="ai-quota-monitor/0.1"
 # Login propio del widget, como el del widget iOS (`CLAUDE_CONFIG_DIR=<dir> claude auth
 # login --claudeai`). Con él, el helper renueva su token sin depender de que Claude Code
 # se use en este equipo: del 2026-10-04 al 2026-10-10 el widget quedó 6 días sin dato
@@ -50,7 +53,7 @@ _rate_limited() {
 # Con el login de Claude Code un token vencido es token_expired: solo Claude Code lo renueva.
 # Con el login propio, renueva y guarda antes de devolver el token nuevo.
 _read_token() {
-  python3 - "$CREDS" "$OWN" "$1" <<'PY'
+  python3 - "$CREDS" "$OWN" "$1" "$USER_AGENT" <<'PY'
 import fcntl, json, os, re, subprocess, sys, tempfile, time
 
 # Ruta, client_id (público, el de Claude Code: es el que emite el login) y cuerpo medidos
@@ -60,7 +63,7 @@ CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
 AHEAD = 300  # renovar 5 min antes de que venza
 PLAN_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 
-path, own, need = sys.argv[1], sys.argv[2] == "1", sys.argv[3] == "1"
+path, own, need, user_agent = sys.argv[1], sys.argv[2] == "1", sys.argv[3] == "1", sys.argv[4]
 login_exp = None
 plan_name = None
 
@@ -158,6 +161,7 @@ try:
     resp = subprocess.run(
         ["curl", "-q", "--silent", "--max-time", "6", "-X", "POST", TOKEN_URL,
          "-H", "Content-Type: application/json", "-H", "Accept: application/json",
+         "-H", f"User-Agent: {user_agent}",
          "--data-binary", "@-", "-w", "\n%{http_code} %header{retry-after}"],
         input=json.dumps(body), capture_output=True, text=True, timeout=10,
     ).stdout
@@ -255,6 +259,7 @@ elif [[ -f "$CREDS" ]]; then
       "https://api.anthropic.com/api/oauth/usage" \
       -H @- \
       -H "Content-Type: application/json" \
+      -H "User-Agent: $USER_AGENT" \
       2>/dev/null) || RESP=$'\n000 '
     TAIL="${RESP##*$'\n'}"
     BODY="${RESP%$'\n'*}"

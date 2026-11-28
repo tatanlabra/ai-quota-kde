@@ -13,10 +13,28 @@ StartLimitBurst=4
 
 [Service]
 Type=oneshot
+TimeoutStartSec=90s
 ExecStart=%h/.local/bin/ai-quota-monitor refresh --online
+UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true
+PrivateDevices=true
 ProtectSystem=strict
 # El monitor necesita leer los directorios locales de cada CLI bajo $HOME.
 ProtectHome=no
 ReadWritePaths=%h/.cache/ai-quota-monitor %h/.config/ai-quota-monitor
+ProtectClock=true
+ProtectControlGroups=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+# AF_NETLINK es usado por glibc/Go/Node para consultar interfaces locales.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+# Sin MemoryDenyWriteExecute=true: ccusage (Node.js) y agy requieren memoria JIT RWX.

@@ -78,6 +78,32 @@ def test_the_collector_unit_rate_limits_manual_starts():
     assert "StartLimitBurst=4" in unit_section
 
 
+def test_the_collector_unit_has_hardening_and_timeout():
+    """La unidad oneshot acota ejecuciones colgadas, fuerza permisos 0600/0700 y endurece el sandbox.
+
+    falsified_by: 2026-11-27. Antes del hardening la unidad carecia de TimeoutStartSec,
+    UMask=0077 y directivas de sandbox (systemd-analyze security = 8.7 EXPOSED).
+    """
+    service = (ROOT / "systemd/ai-quota-monitor.service").read_text()
+    svc_section = service.split("[Service]", 1)[1]
+    for directive in (
+        "TimeoutStartSec=",
+        "UMask=0077",
+        "PrivateDevices=true",
+        "ProtectKernelTunables=true",
+        "ProtectKernelModules=true",
+        "ProtectKernelLogs=true",
+        "ProtectControlGroups=true",
+        "ProtectClock=true",
+        "LockPersonality=true",
+        "RestrictRealtime=true",
+        "RestrictSUIDSGID=true",
+        "SystemCallArchitectures=native",
+        "SystemCallFilter=@system-service",
+    ):
+        assert directive in svc_section, f"Falta {directive} en systemd/ai-quota-monitor.service"
+
+
 def test_sample_is_explicitly_sanitized(monkeypatch, tmp_path):
     status = tmp_path / "status.json"
     monkeypatch.setattr(cli, "STATUS_JSON", status)

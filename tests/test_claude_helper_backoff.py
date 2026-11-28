@@ -256,6 +256,18 @@ def test_secrets_never_reach_curl_args_or_stderr_and_curlrc_is_ignored(own_login
         assert secret not in own_login["stderr"]
 
 
+def test_curl_sends_explicit_user_agent_on_refresh_and_usage(own_login):
+    """Cloudflare delante de platform.claude.com/v1/oauth/token devuelve 429 sin retry-after
+    al User-Agent por defecto de curl (medido el 2026-11-27); enviar un User-Agent propio
+    pasa al origen.
+    falsified_by: 2026-11-27, sin -H 'User-Agent: ai-quota-monitor/...' ambas llamadas fallan."""
+    _expire(own_login["own"])
+    _run(own_login, USAGE_OK, "200 ", refresh_body=REFRESHED, refresh_tail="200 ")
+    calls = (own_login["dir"] / "args.log").read_text().splitlines()
+    assert len(calls) == 2
+    assert all("User-Agent: ai-quota-monitor/" in c for c in calls), calls
+
+
 def test_other_oauth_rejection_is_not_reported_as_expired_login(own_login):
     """Solo invalid_grant prueba que el login murió; un invalid_scope no manda a repetirlo."""
     _expire(own_login["own"])
