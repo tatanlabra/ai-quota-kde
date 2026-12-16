@@ -24,15 +24,18 @@ PlasmoidItem {
     readonly property int cooldownMs: 120000
     // Configuracion del plasmoide (clic derecho -> Configurar). Los umbrales estaban
     // fijos dentro del calculo de color y no habia forma de ocultar un proveedor.
-    readonly property real amberThreshold: Math.max(0.01, Plasmoid.configuration.amberThreshold / 100)
-    readonly property real redThreshold: Math.max(0.005, Plasmoid.configuration.redThreshold / 100)
-    readonly property bool showResetRing: Plasmoid.configuration.showResetRing
-    readonly property int compactMode: Plasmoid.configuration.compactMode
+    // Alias var para KConfigPropertyMap: conserva bindings reactivos de Plasma 6 sin
+    // falsos [missing-property] de qmllint sobre claves definidas en config/main.xml.
+    readonly property var _cfg: Plasmoid.configuration
+    readonly property real amberThreshold: Math.max(0.01, Number(root._cfg.amberThreshold) / 100)
+    readonly property real redThreshold: Math.max(0.005, Number(root._cfg.redThreshold) / 100)
+    readonly property bool showResetRing: Boolean(root._cfg.showResetRing)
+    readonly property int compactMode: Number(root._cfg.compactMode)
 
     readonly property var providerOrder: ["claude", "codex", "gemini", "copilot", "deepseek"]
 
     readonly property var visibleProviders: {
-        const cfg = Plasmoid.configuration
+        const cfg = root._cfg
         const shown = {
             "claude": cfg.showClaude, "codex": cfg.showCodex, "gemini": cfg.showGemini,
             "copilot": cfg.showCopilot, "deepseek": cfg.showDeepseek
@@ -42,11 +45,11 @@ PlasmoidItem {
 
     // En modo compacto reducido, el panel muestra solo el proveedor con menos margen.
     readonly property string worstProvider: {
-        var worst = ""
-        var best = 2
-        for (var i = 0; i < root.visibleProviders.length; i++) {
-            var key = root.visibleProviders[i]
-            var frac = root.minQuotaFraction(key)
+        let worst = ""
+        let best = 2
+        for (let i = 0; i < root.visibleProviders.length; i++) {
+            const key = root.visibleProviders[i]
+            const frac = root.minQuotaFraction(key)
             if (frac >= 0 && frac < best) { best = frac; worst = key }
         }
         return worst !== "" ? worst : (root.visibleProviders.length > 0 ? root.visibleProviders[0] : "claude")
@@ -158,7 +161,7 @@ PlasmoidItem {
             return false
         const now = Date.now()
         const recent = []
-        for (var i = 0; i < root.manualStarts.length; i++) {
+        for (let i = 0; i < root.manualStarts.length; i++) {
             if (now - root.manualStarts[i] < root.manualWindowMs)
                 recent.push(root.manualStarts[i])
         }
@@ -194,7 +197,7 @@ PlasmoidItem {
 
     function getProviderByKey(key) {
         if (!root.report || !root.report.providers) return null
-        for (var i = 0; i < root.report.providers.length; i++) {
+        for (let i = 0; i < root.report.providers.length; i++) {
             if (root.report.providers[i].id === key) return root.report.providers[i]
         }
         return null
@@ -202,7 +205,7 @@ PlasmoidItem {
 
     function getWindowByKey(provider, windowId) {
         if (!provider || !provider.windows) return null
-        for (var i = 0; i < provider.windows.length; i++) {
+        for (let i = 0; i < provider.windows.length; i++) {
             if (provider.windows[i].id === windowId) return provider.windows[i]
         }
         return null
@@ -251,13 +254,13 @@ PlasmoidItem {
     }
 
     function _countdown(deltaMs) {
-        var mins = Math.max(0, Math.ceil(deltaMs / 60000))
+        const mins = Math.max(0, Math.ceil(deltaMs / 60000))
         if (mins < 24 * 60) {
-            var hours = Math.floor(mins / 60)
+            const hours = Math.floor(mins / 60)
             return i18nc("cuenta atrás en horas y minutos", "in %1h %2m", hours, mins % 60)
         }
-        var days = Math.floor(mins / (24 * 60))
-        var hours = Math.floor((mins % (24 * 60)) / 60)
+        const days = Math.floor(mins / (24 * 60))
+        const hours = Math.floor((mins % (24 * 60)) / 60)
         return i18nc("cuenta atrás en días y horas", "in %1d %2h", days, hours)
     }
 
@@ -298,9 +301,9 @@ PlasmoidItem {
     }
 
     function providerStale(providerKey) {
-        var p = getProviderByKey(providerKey)
+        const p = getProviderByKey(providerKey)
         if (!p || !p.windows) return false
-        for (var i = 0; i < p.windows.length; i++)
+        for (let i = 0; i < p.windows.length; i++)
             if (p.windows[i].stale_since) return true
         return false
     }
@@ -319,8 +322,8 @@ PlasmoidItem {
         if (!p) return ""
         var oldest = null
         if (p.windows) {
-            for (var i = 0; i < p.windows.length; i++) {
-                var stale = p.windows[i].stale_since
+            for (let i = 0; i < p.windows.length; i++) {
+                const stale = p.windows[i].stale_since
                 if (stale && (oldest === null || stale < oldest)) oldest = stale
             }
         }
@@ -342,25 +345,25 @@ PlasmoidItem {
     }
 
     function hasUsableDetailData(providerKey) {
-        var ids = detailWindows(providerKey)
-        for (var i = 0; i < ids.length; i++) {
+        const ids = detailWindows(providerKey)
+        for (let i = 0; i < ids.length; i++) {
             if (windowUsable(windowOf(providerKey, ids[i]))) return true
         }
         return false
     }
 
     function quotaWindows(providerKey) {
-        var p = getProviderByKey(providerKey)
+        const p = getProviderByKey(providerKey)
         if (!p || !p.windows) return []
-        var out = []
-        for (var i = 0; i < gaugeOrder.length; i++) {
-            var id = gaugeOrder[i]
-            var w = getWindowByKey(p, id)
+        const out = []
+        for (let i = 0; i < gaugeOrder.length; i++) {
+            const id = gaugeOrder[i]
+            const w = getWindowByKey(p, id)
             if (w && metricKind(w) === "quota" && w.percent !== null && w.percent !== undefined)
                 out.push(id)
         }
-        for (var j = 0; j < p.windows.length; j++) {
-            var dyn = p.windows[j]
+        for (let j = 0; j < p.windows.length; j++) {
+            const dyn = p.windows[j]
             if (dyn && out.indexOf(dyn.id) === -1 && metricKind(dyn) === "quota"
                     && dyn.percent !== null && dyn.percent !== undefined)
                 out.push(dyn.id)
@@ -369,10 +372,10 @@ PlasmoidItem {
     }
 
     function minQuotaFraction(providerKey) {
-        var ids = quotaWindows(providerKey)
-        var best = 2
-        for (var i = 0; i < ids.length; i++) {
-            var frac = remainingFraction(providerKey, ids[i])
+        const ids = quotaWindows(providerKey)
+        let best = 2
+        for (let i = 0; i < ids.length; i++) {
+            const frac = remainingFraction(providerKey, ids[i])
             if (frac >= 0 && frac < best) best = frac
         }
         return best <= 1 ? best : -1
@@ -383,23 +386,23 @@ PlasmoidItem {
     }
 
     function detailWindows(providerKey) {
-        var p = getProviderByKey(providerKey)
+        const p = getProviderByKey(providerKey)
         if (!p || !p.windows) return []
-        var out = []
-        for (var i = 0; i < detailOrder.length; i++) {
+        const out = []
+        for (let i = 0; i < detailOrder.length; i++) {
             if (getWindowByKey(p, detailOrder[i])) out.push(detailOrder[i])
         }
-        for (var j = 0; j < p.windows.length; j++) {
+        for (let j = 0; j < p.windows.length; j++) {
             if (out.indexOf(p.windows[j].id) === -1) out.push(p.windows[j].id)
         }
         return out
     }
 
     function tooltipWindows(providerKey) {
-        var ids = detailWindows(providerKey)
-        var filtered = []
-        for (var i = 0; i < ids.length; i++) {
-            var w = windowOf(providerKey, ids[i])
+        const ids = detailWindows(providerKey)
+        const filtered = []
+        for (let i = 0; i < ids.length; i++) {
+            const w = windowOf(providerKey, ids[i])
             if (metricKind(w) === "activity" && !windowUsable(w))
                 continue
             filtered.push(ids[i])
@@ -435,14 +438,14 @@ PlasmoidItem {
     }
 
     function _earliestResetWindow(windows, now) {
-        var earliest = null
-        var earliestMs = 0
-        for (var i = 0; i < windows.length; i++) {
-            var w = windows[i]
+        let earliest = null
+        let earliestMs = 0
+        for (let i = 0; i < windows.length; i++) {
+            const w = windows[i]
             if (!isMultiDayQuota(w))
                 continue
-            var d = new Date(w.reset_at)
-            var resetMs = d.getTime()
+            const d = new Date(w.reset_at)
+            const resetMs = d.getTime()
             if (isNaN(resetMs) || resetMs < now)
                 continue
             if (!earliest || resetMs < earliestMs) {
@@ -454,13 +457,13 @@ PlasmoidItem {
     }
 
     function nextQuotaReset(providerKey) {
-        var p = getProviderByKey(providerKey)
+        const p = getProviderByKey(providerKey)
         if (!p || !p.windows) return null
-        var now = Date.now()
-        var gaugeIds = gaugeWindows(providerKey)
-        var painted = []
-        for (var i = 0; i < gaugeIds.length; i++) {
-            var gw = getWindowByKey(p, gaugeIds[i])
+        const now = Date.now()
+        const gaugeIds = gaugeWindows(providerKey)
+        const painted = []
+        for (let i = 0; i < gaugeIds.length; i++) {
+            const gw = getWindowByKey(p, gaugeIds[i])
             if (gw) painted.push(gw)
         }
         return _earliestResetWindow(painted, now) || _earliestResetWindow(p.windows, now)
@@ -479,9 +482,9 @@ PlasmoidItem {
         if (delta < 0) return -1
         var cycleDays = Number(w.cycle_days || 0)
         if (cycleDays <= 0 && renewalKind(w) === "calendar_cutoff" && d.getUTCDate() === 1) {
-            var prev = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 1, 1,
+            const prev = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 1, 1,
                                          d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds()))
-            var spanDays = Math.round((d.getTime() - prev.getTime()) / (24 * 60 * 60 * 1000))
+            const spanDays = Math.round((d.getTime() - prev.getTime()) / (24 * 60 * 60 * 1000))
             if (spanDays > 7) cycleDays = spanDays
         }
         var rawSegments = cycleDays > 7
@@ -507,7 +510,7 @@ PlasmoidItem {
         var w = windowOf(providerKey, windowId)
         if (!w) return windowId
         if (windowId === "session" || windowId === "weekly") {
-            var duration = String(w.label || "").match(/\((\d+[mhd])\)/)
+            const duration = String(w.label || "").match(/\((\d+[mhd])\)/)
             return duration ? duration[1] : String(w.label || windowId)
         }
         switch (windowId) {
@@ -590,7 +593,7 @@ PlasmoidItem {
         var parts = []
         if (win.source && win.source !== "unknown") parts.push(String(win.source))
         if (win.note) {
-            var note = String(win.note).replace(
+            const note = String(win.note).replace(
                 /ventana 5h:\s*(\d+)%[^()]*\((\d+)%[^)]*\)/,
                 function(_, freePct, usedPct) {
                     return i18nc("porcentaje libre y usado en la ventana de 5 horas",
@@ -661,20 +664,20 @@ PlasmoidItem {
     }
 
     function donutCenterText(providerKey, windowIds) {
-        var allIds = quotaWindows(providerKey)
-        var checkIds = allIds.length > 0 ? allIds : (windowIds || [])
-        var best = 2
-        for (var i = 0; i < checkIds.length; i++) {
-            var frac = remainingFraction(providerKey, checkIds[i])
+        const allIds = quotaWindows(providerKey)
+        const checkIds = allIds.length > 0 ? allIds : (windowIds || [])
+        let best = 2
+        for (let i = 0; i < checkIds.length; i++) {
+            const frac = remainingFraction(providerKey, checkIds[i])
             if (frac >= 0 && frac < best) best = frac
         }
         if (best <= 1) return Math.round(best * 100) + "%"
-        var p = getProviderByKey(providerKey)
+        const p = getProviderByKey(providerKey)
         if (!p || p.status !== "ok") return "?"
-        var ids = detailWindows(providerKey)
-        var activity = 0
-        for (var j = 0; j < ids.length; j++) {
-            var win = windowOf(providerKey, ids[j])
+        const ids = detailWindows(providerKey)
+        let activity = 0
+        for (let j = 0; j < ids.length; j++) {
+            const win = windowOf(providerKey, ids[j])
             if (!windowUsable(win)) continue
             if (_isUnlimitedWindow(win)) return "∞"
             if (metricKind(win) === "activity") activity += Number(win.used || 0)
@@ -687,10 +690,10 @@ PlasmoidItem {
     }
 
     function donutCenterColor(providerKey, windowIds) {
-        var frac = minQuotaFraction(providerKey)
+        let frac = minQuotaFraction(providerKey)
         if (frac < 0 && windowIds) {
-            for (var i = 0; i < windowIds.length; i++) {
-                var f = remainingFraction(providerKey, windowIds[i])
+            for (let i = 0; i < windowIds.length; i++) {
+                const f = remainingFraction(providerKey, windowIds[i])
                 if (f >= 0 && (frac < 0 || f < frac)) frac = f
             }
         }
@@ -699,16 +702,16 @@ PlasmoidItem {
             if (frac <= root.amberThreshold) return HudPalette.warning
             return HudPalette.text
         }
-        var p = getProviderByKey(providerKey)
+        const p = getProviderByKey(providerKey)
         return p && p.status === "ok" ? providerAccent(providerKey) : HudPalette.confidenceUnknown
     }
 
     function windowsSummary(providerKey) {
-        var ids = detailWindows(providerKey)
+        const ids = detailWindows(providerKey)
         if (ids.length === 0) return i18n("no data")
-        var parts = []
-        for (var i = 0; i < ids.length; i++) {
-            var w = windowOf(providerKey, ids[i])
+        const parts = []
+        for (let i = 0; i < ids.length; i++) {
+            const w = windowOf(providerKey, ids[i])
             parts.push(windowShortName(providerKey, ids[i]) + " " + metricValueText(w))
         }
         return parts.join(" · ")
@@ -716,9 +719,9 @@ PlasmoidItem {
 
     function accessibleSummary() {
         if (!root.report) return i18n("No data — start the ai-quota-monitor.service unit")
-        var lines = []
-        for (var i = 0; i < root.visibleProviders.length; i++) {
-            var key = root.visibleProviders[i]
+        const lines = []
+        for (let i = 0; i < root.visibleProviders.length; i++) {
+            const key = root.visibleProviders[i]
             lines.push(root.providerDisplayName(key) + ": " + windowsSummary(key))
         }
         return lines.join("\n")
