@@ -384,3 +384,100 @@ def test_copilot_fully_unlimited_plan_is_ok_not_degraded(tmp_path, monkeypatch):
     assert window.confidence == "official"
     assert window.percent is None
     assert "ilimitado" in window.note.lower()
+
+
+def test_daily_activity_skips_old_files_by_mtime_and_preserves_parity(tmp_path, monkeypatch):
+    """Archivos con mtime anterior a la medianoche local no se abren; en los de hoy
+    el prefiltro substring mantiene paridad exacta con el parseo completo."""
+    now = datetime(2026, 10, 31, 15, 0, tzinfo=timezone.utc)
+    today_local = now.astimezone().date()
+    today_start = datetime.combine(today_local, datetime.min.time()).astimezone()
+
+    old_events = tmp_path / "sess-old" / "events.jsonl"
+    old_events.parent.mkdir()
+    # Incluso si tuviera un evento con timestamp de hoy, su mtime es de ayer -> no debe abrirse.
+    old_events.write_text(_usage_event(now.isoformat(), 9999, 9999) + "\n", encoding="utf-8")
+    old_mtime = (today_start - timedelta(seconds=60)).timestamp()
+    os.utime(old_events, (old_mtime, old_mtime))
+
+    today_events = tmp_path / "sess-today" / "events.jsonl"
+    today_events.parent.mkdir()
+    today_events.write_text(
+        "\n".join(
+            [
+                json.dumps({"type": "assistant.message", "timestamp": now.isoformat(), "data": {"text": "ignore"}}),
+                "not-valid-json-with-\"session.usage_record\"",
+                _usage_event((now - timedelta(days=1)).isoformat(), 500, 500),
+                _usage_event(now.isoformat(), 120, 30),
+                _usage_event((now - timedelta(minutes=10)).isoformat(), 80, 20),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    today_mtime = now.timestamp()
+    os.utime(today_events, (today_mtime, today_mtime))
+
+    opened: list[Path] = []
+    real_open = Path.open
+
+    def tracking_open(self, *args, **kwargs):
+        opened.append(self)
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(copilot, "COPILOT_SESSIONS_DIR", tmp_path)
+    monkeypatch.setattr(copilot, "_utcnow", lambda: now)
+    monkeypatch.setattr(Path, "open", tracking_open)
+
+    activity = copilot._daily_activity()
+
+    assert old_events not in opened
+    assert today_events in opened
+    assert activity.used == 250.0
+    assert activity.confidence == "local_observed"
+    assert activity.note == "200 input + 50 output tokens en 2 respuestas"
+
+
+def test_latest_snapshot_stops_early_by_mtime_desc_and_skips_older_files(tmp_path, monkeypatch):
+    """_latest_snapshot ordena por mtime descendente, ignora sesiones recientes sin
+    quotaSnapshots, y corta sin abrir archivos más antiguos que el snapshot hallado."""
+    newest_no_snap = tmp_path / "sess-3-newest-no-snap" / "events.jsonl"
+    newest_no_snap.parent.mkdir()
+    newest_no_snap.write_text(
+        _usage_event("2026-08-29T10:00:00Z", 10, 5) + "\n", encoding="utf-8"
+    )
+    os.utime(newest_no_snap, (1_788_000_000.0, 1_788_000_000.0))
+
+    mid_with_snap = tmp_path / "sess-2-mid-snap" / "events.jsonl"
+    mid_with_snap.parent.mkdir()
+    mid_with_snap.write_text(
+        _event("2026-08-28T23:00:00Z", used=128) + "\n", encoding="utf-8"
+    )
+    mid_ts = datetime(2026, 8, 28, 23, 5, tzinfo=timezone.utc).timestamp()
+    os.utime(mid_with_snap, (mid_ts, mid_ts))
+
+    old_with_snap = tmp_path / "sess-1-old-snap" / "events.jsonl"
+    old_with_snap.parent.mkdir()
+    old_with_snap.write_text(
+        _event("2026-08-20T12:00:00Z", used=40) + "\n", encoding="utf-8"
+    )
+    old_ts = datetime(2026, 8, 20, 12, 5, tzinfo=timezone.utc).timestamp()
+    os.utime(old_with_snap, (old_ts, old_ts))
+
+    opened: list[Path] = []
+    real_open = Path.open
+
+    def tracking_open(self, *args, **kwargs):
+        opened.append(self)
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(copilot, "COPILOT_SESSIONS_DIR", tmp_path)
+    monkeypatch.setattr(Path, "open", tracking_open)
+
+    snap = copilot._latest_snapshot()
+
+    assert snap is not None
+    assert snap["chat"]["usedRequests"] == 128
+    assert newest_no_snap in opened
+    assert mid_with_snap in opened
+    assert old_with_snap not in opened

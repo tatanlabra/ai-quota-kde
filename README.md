@@ -114,7 +114,7 @@ cache tarda 274 ms.
 | Claude | `rate_limits` de la statusline de Claude Code; API de uso de respaldo con login propio (o el de Claude Code); `ccusage` local | oficial + observada localmente |
 | Codex | endpoint que usa Codex y fallback de snapshots locales | oficial |
 | Antigravity / Gemini | `agy /usage` (cuota semanal por grupo) + conteos separados en logs locales | cuota oficial por grupo + actividad observada |
-| Copilot | `gh api /copilot_internal/user` (solo `--online`); respaldo: `quotaSnapshots.chat` en `~/.copilot/session-state/*/events.jsonl` | oficial; el respaldo es observación local y solo vale mientras su ciclo siga abierto |
+| Copilot | `gh api /copilot_internal/user` (solo `--online`); respaldo de cuota: `quotaSnapshots.chat`; actividad: `session.usage_record` en `~/.copilot/session-state/*/events.jsonl` | cuota oficial; tokens del CLI observados localmente hoy |
 | DeepSeek | API de saldo, opt-in | saldo oficial; presupuesto CLP opcional y estimado |
 
 Copilot se lee en el camino online con `scripts/helper_copilot_usage.sh`, que llama a
@@ -128,6 +128,12 @@ su `resetDate` todavía no pasó: un snapshot de un ciclo cerrado no es el saldo
 ausencia de dato se muestra como desconocida, nunca como cero. El bucket se etiqueta como
 `AI Credits / Premium requests` porque Copilot puede presentar cualquiera de esos
 esquemas según el plan.
+
+Además, la fila `Copilot CLI (today)` suma `inputTokens + outputTokens` de las
+respuestas registradas hoy por el CLI. Es actividad local observada, no equivale a
+créditos ni a consumo facturable; los campos de caché no se vuelven a sumar. El informe
+conserva solo esos totales, nunca el contenido de los mensajes. Esta métrica no incluye
+uso de Copilot en VS Code o en la web.
 
 Antigravity **no tiene una cuota, tiene dos**, independientes y con relojes distintos:
 `gemini-weekly` (modelos de Google) y `3p-weekly` (Claude/GPT facturados por Google). El

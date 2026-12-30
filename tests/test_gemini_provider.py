@@ -247,5 +247,10 @@ def test_collect_surfaces_antigravity_token_and_turn_telemetry_in_note(monkeypat
     assert "89 turnos modelo (3 subagentes, 14 turnos, 185.4k tok)" in agy.note
     assert "1.10M tok netos (1.03M in + 71.8k out) + 10.03M caché" in agy.note
     assert "modelo: Gemini 4 Argon (Medium)" in agy.note
-    assert "ventana 5h: 72% libre (28% usado)" in gem_w.note
+    # La ventana 5h de Gemini es ventana propia (anillo externo), no nota de la semanal.
+    gem_5h = _win(provider, "antigravity_gemini_5h")
+    assert round(gem_5h.percent, 3) == 0.276
+    assert gem_5h.reset_at == "2026-10-25T18:45:00Z"
+    assert gem_5h.cycle_days is None
+    assert "ventana 5h" not in gem_w.note
     assert "4.5k tokens locales" in cli.note

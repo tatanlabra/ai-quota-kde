@@ -182,17 +182,40 @@ def _event_files() -> list[Path]:
     return list(COPILOT_SESSIONS_DIR.glob("*/events.jsonl"))
 
 
-def _latest_snapshot() -> dict[str, Any] | None:
-    latest: tuple[str, dict[str, Any]] | None = None
+def _event_files_with_mtime() -> list[tuple[float, Path]]:
+    out: list[tuple[float, Path]] = []
     for path in _event_files():
         try:
-            with path.open(encoding="utf-8", errors="replace") as stream:
-                for line in stream:
+            out.append((path.stat().st_mtime, path))
+        except OSError:
+            continue
+    return out
+
+
+# Margen de seguridad (s) al cortar el escaneo por mtime descendente en _latest_snapshot:
+# absorbe redondeos sub-segundo o deriva mínima entre el timestamp del evento y st_mtime.
+_SNAPSHOT_MTIME_MARGIN_S = 5.0
+
+
+def _latest_snapshot() -> dict[str, Any] | None:
+    latest: tuple[str, dict[str, Any]] | None = None
+    latest_ts: float | None = None
+    files = _event_files_with_mtime()
+    files.sort(key=lambda item: item[0], reverse=True)
+
+    for file_mtime, path in files:
+        if latest is not None and latest_ts is not None and file_mtime + _SNAPSHOT_MTIME_MARGIN_S < latest_ts:
+            break
+        try:
+            with path.open("rb") as stream:
+                for raw_line in stream:
+                    if b'"model.model_call_success"' not in raw_line or b'"quotaSnapshots"' not in raw_line:
+                        continue
                     try:
-                        event = json.loads(line)
+                        event = json.loads(raw_line.decode("utf-8", errors="replace"))
                     except json.JSONDecodeError:
                         continue
-                    if event.get("type") != "model.model_call_success":
+                    if not isinstance(event, dict) or event.get("type") != "model.model_call_success":
                         continue
                     data = event.get("data")
                     snapshots = data.get("quotaSnapshots") if isinstance(data, dict) else None
@@ -201,6 +224,8 @@ def _latest_snapshot() -> dict[str, Any] | None:
                         continue
                     if latest is None or timestamp > latest[0]:
                         latest = (timestamp, snapshots)
+                        parsed_ts = _parse_utc(timestamp)
+                        latest_ts = parsed_ts.timestamp() if parsed_ts is not None else None
         except OSError:
             continue
     return latest[1] if latest else None
@@ -209,16 +234,21 @@ def _latest_snapshot() -> dict[str, Any] | None:
 def _daily_activity() -> ProviderWindow:
     now = _utcnow().astimezone()
     today = now.date()
+    today_start_ts = datetime.combine(today, datetime.min.time()).astimezone().timestamp()
     input_tokens = 0
     output_tokens = 0
     responses = 0
 
-    for path in _event_files():
+    for file_mtime, path in _event_files_with_mtime():
+        if file_mtime < today_start_ts:
+            continue
         try:
-            with path.open(encoding="utf-8", errors="replace") as stream:
-                for line in stream:
+            with path.open("rb") as stream:
+                for raw_line in stream:
+                    if b'"session.usage_record"' not in raw_line:
+                        continue
                     try:
-                        event = json.loads(line)
+                        event = json.loads(raw_line.decode("utf-8", errors="replace"))
                     except json.JSONDecodeError:
                         continue
                     if not isinstance(event, dict) or event.get("type") != "session.usage_record":

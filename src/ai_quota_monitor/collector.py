@@ -309,7 +309,9 @@ def _offline_deepseek() -> Provider:
     )
 
 
-def collect_all(cfg: dict[str, Any], online: bool | None = None) -> StatusReport:
+def collect_all(
+    cfg: dict[str, Any], online: bool | None = None, *, force: bool = False
+) -> StatusReport:
     providers: list[Provider] = []
     warnings: list[str] = []
     errors: list[str] = []
@@ -355,12 +357,17 @@ def collect_all(cfg: dict[str, Any], online: bool | None = None) -> StatusReport
 
     if providers_cfg.get("gemini", {}).get("enabled", True):
         try:
-            from .providers.gemini import collect as collect_gemini
+            from .providers.gemini import AGY_CACHE_SOURCE, collect as collect_gemini
             # El conteo local de requests es offline y siempre corre; la cuota semanal
-            # oficial de Antigravity (`agy /usage`) solo en el camino online del timer.
-            p = collect_gemini(cfg, allow_network)
+            # oficial de Antigravity (`agy /usage`) solo en el camino online del timer,
+            # con gating TTL adaptativo (salvo `--force`).
+            p = (
+                collect_gemini(cfg, allow_network, force=True)
+                if force
+                else collect_gemini(cfg, allow_network)
+            )
             providers.append(p)
-            if any(w.confidence == "official" for w in p.windows):
+            if any(w.confidence == "official" and w.source != AGY_CACHE_SOURCE for w in p.windows):
                 network_used = True
             if p.status != "ok" and p.error:
                 warnings.append(f"gemini: {p.error}")

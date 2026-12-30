@@ -211,6 +211,11 @@ def sample(
                                source="sample", note="saldo ficticio"),
             ]),
             Provider(id="gemini", label="ANTIGRAVITY / GEMINI", status="ok", windows=[
+                ProviderWindow(id="antigravity_gemini_5h", label="Antigravity Gemini (5h)",
+                               used=30, limit=100, unit="percent", percent=0.30,
+                               reset_at=reset_after(hours=2), metric_kind="quota",
+                               renewal_kind="rolling", cycle_days=None,
+                               confidence="official", source="sample", note="datos ficticios"),
                 ProviderWindow(id="antigravity_gemini_weekly", label="Antigravity Gemini (7d)",
                                used=25, limit=100, unit="percent", percent=0.25,
                                reset_at=reset_after(days=6), metric_kind="quota",
@@ -261,10 +266,20 @@ def sample(
 # ── refresh ───────────────────────────────────────────────────────────────────
 
 @app.command()
-def refresh(offline: bool = typer.Option(True, "--offline/--online")) -> None:
+def refresh(
+    offline: bool = typer.Option(True, "--offline/--online"),
+    force: bool = typer.Option(
+        False,
+        "--force",
+        help="Ignora TTL de caché de cuota (p.ej. agy /usage) y consulta en vivo.",
+    ),
+) -> None:
     """Recolecta datos y actualiza la caché JSON."""
     cfg = config.load()
-    report = collector.collect_all(cfg, online=not offline)
+    if force:
+        report = collector.collect_all(cfg, online=not offline, force=True)
+    else:
+        report = collector.collect_all(cfg, online=not offline)
     # Preserva el último valor bueno: un fallo transitorio (token expirado, timeout)
     # no debe borrar el conteo previo. Ver collector.merge_preserving.
     prev: StatusReport | None = None

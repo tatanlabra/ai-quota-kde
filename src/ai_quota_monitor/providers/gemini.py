@@ -4,11 +4,14 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
-from ..paths import HELPER_GEMINI
+from ..paths import AGY_USAGE_CACHE_JSON, ANTIGRAVITY_DIR, GEMINI_DIR, HELPER_GEMINI
 from ..schema import Provider, ProviderWindow
+from ..security import atomic_write, ensure_dirs
 
 
 def _run_helper() -> dict[str, Any] | None:
@@ -46,6 +49,159 @@ def _run_helper() -> dict[str, Any] | None:
 # ventana distinta de la cuota directa de Claude, así que la etiqueta lo dice explícito
 # para que no queden dos cosas llamadas "Claude" indistinguibles en el widget.
 AGY_USAGE_TIMEOUT_S = 20
+
+# Gating adaptativo de `agy -p /usage`:
+# Cada invocación de `agy` levanta el runtime completo (~5-6 s, ~500 MB RSS).
+# En modo online (timer cada 5 min) reutilizamos la última cuota oficial dentro de un
+# TTL adaptativo según la actividad local reciente de Antigravity:
+#   - activo (mtime <= 15 min): TTL = 15 min
+#   - reposo (sin actividad reciente): TTL = 60 min
+# `--force` o `AI_QUOTA_FORCE_AGY=1` omiten el TTL y consultan en vivo.
+AGY_ACTIVE_WINDOW_S = 900
+AGY_ACTIVE_TTL_S = 900
+AGY_IDLE_TTL_S = 3600
+AGY_LIVE_SOURCE = "agy /usage"
+AGY_CACHE_SOURCE = "agy /usage (cache)"
+
+
+def _now() -> float:
+    return time.time()
+
+
+def _force_agy_from_env() -> bool:
+    return os.environ.get("AI_QUOTA_FORCE_AGY", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+def _latest_antigravity_activity_mtime() -> float | None:
+    """Devuelve el mtime más reciente de logs/sesiones locales de Antigravity.
+
+    Reusa las mismas rutas que `scripts/helper_gemini_usage.sh` (solo Antigravity,
+    excluyendo Gemini CLI): history.json, conversations/*.json y transcript.jsonl
+    bajo antigravity-cli / antigravity-ide / antigravity.
+    """
+    latest: float | None = None
+
+    def _consider(path: Path) -> None:
+        nonlocal latest
+        try:
+            st = path.stat()
+        except OSError:
+            return
+        if latest is None or st.st_mtime > latest:
+            latest = st.st_mtime
+
+    _consider(ANTIGRAVITY_DIR / "history.json")
+
+    conv_dir = GEMINI_DIR / "antigravity" / "conversations"
+    if conv_dir.is_dir():
+        for path in conv_dir.glob("*.json"):
+            _consider(path)
+
+    for root_name in ("antigravity-cli", "antigravity-ide", "antigravity"):
+        base = GEMINI_DIR / root_name
+        if not base.is_dir():
+            continue
+        for pattern in (
+            "brain/*/.system_generated/logs/transcript.jsonl",
+            "*/.system_generated/logs/transcript.jsonl",
+        ):
+            for path in base.glob(pattern):
+                _consider(path)
+
+    return latest
+
+
+def _effective_agy_ttl(now: float, last_activity_mtime: float | None) -> float:
+    if last_activity_mtime is not None and (now - last_activity_mtime) <= AGY_ACTIVE_WINDOW_S:
+        return float(AGY_ACTIVE_TTL_S)
+    return float(AGY_IDLE_TTL_S)
+
+
+def _sanitize_agy_usage(usage: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Conserva solo metadatos de plan y buckets de cuota numéricos para la caché."""
+    if not isinstance(usage, dict):
+        return None
+    raw_data = (usage.get("command") or {}).get("data")
+    if not isinstance(raw_data, dict):
+        return None
+
+    clean_data: dict[str, Any] = {}
+    for key in ("plan", "plan_type", "tier", "subscription_tier"):
+        val = raw_data.get(key)
+        if isinstance(val, str) and val.strip():
+            clean_data[key] = val.strip()
+
+    clean_groups: list[dict[str, Any]] = []
+    for group in raw_data.get("groups") or []:
+        if not isinstance(group, dict):
+            continue
+        clean_buckets: list[dict[str, Any]] = []
+        for bucket in group.get("buckets") or []:
+            if not isinstance(bucket, dict):
+                continue
+            bid = bucket.get("id")
+            rem = bucket.get("remaining_fraction")
+            if (
+                not isinstance(bid, str)
+                or not isinstance(rem, (int, float))
+                or isinstance(rem, bool)
+            ):
+                continue
+            entry: dict[str, Any] = {
+                "id": bid,
+                "remaining_fraction": float(rem),
+            }
+            for opt_key in ("name", "window", "reset_time", "description"):
+                opt_val = bucket.get(opt_key)
+                if isinstance(opt_val, str) and opt_val:
+                    entry[opt_key] = opt_val
+            clean_buckets.append(entry)
+        if clean_buckets:
+            group_entry: dict[str, Any] = {"buckets": clean_buckets}
+            if isinstance(group.get("name"), str) and group["name"]:
+                group_entry["name"] = group["name"]
+            clean_groups.append(group_entry)
+
+    if not clean_groups:
+        return None
+    clean_data["groups"] = clean_groups
+    return {"command": {"data": clean_data}}
+
+
+def _load_agy_usage_cache() -> tuple[float, dict[str, Any]] | None:
+    try:
+        raw = json.loads(AGY_USAGE_CACHE_JSON.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    fetched_at = raw.get("fetched_at")
+    if not isinstance(fetched_at, (int, float)) or isinstance(fetched_at, bool):
+        return None
+    usage = _sanitize_agy_usage(raw.get("usage"))
+    if usage is None:
+        return None
+    return float(fetched_at), usage
+
+
+def _save_agy_usage_cache(usage: dict[str, Any], fetched_at: float) -> None:
+    sanitized = _sanitize_agy_usage(usage)
+    if sanitized is None:
+        return
+    payload = json.dumps(
+        {"fetched_at": float(fetched_at), "usage": sanitized},
+        separators=(",", ":"),
+    )
+    try:
+        ensure_dirs(AGY_USAGE_CACHE_JSON.parent)
+        atomic_write(AGY_USAGE_CACHE_JSON, payload)
+    except OSError:
+        pass
 
 # Cada grupo trae además una ventana de 5 h. La de Gemini es ventana propia para que
 # su dona lea como la de Claude (5h afuera, 7d adentro); la de 3p sigue como nota de
@@ -152,6 +308,7 @@ def _build_antigravity_window(
     *,
     cycle_days: int | None,
     companion: dict[str, Any] | None = None,
+    source: str = AGY_LIVE_SOURCE,
 ) -> ProviderWindow | None:
     remaining = bucket.get("remaining_fraction") if isinstance(bucket, dict) else None
     if not isinstance(remaining, (int, float)) or isinstance(remaining, bool):
@@ -183,13 +340,16 @@ def _build_antigravity_window(
         renewal_kind="rolling",
         cycle_days=cycle_days,
         confidence="official",
-        source="agy /usage",
+        source=source,
         note=" · ".join(note_parts),
     )
 
 
 def _antigravity_quota_windows(
-    usage: dict[str, Any] | None, unavailable_note: str
+    usage: dict[str, Any] | None,
+    unavailable_note: str,
+    *,
+    source: str = AGY_LIVE_SOURCE,
 ) -> tuple[list[ProviderWindow], list[str]]:
     """Convierte los buckets de `agy /usage` en ventanas de cuota + absent_windows.
 
@@ -217,7 +377,12 @@ def _antigravity_quota_windows(
         companion_id = _ANTIGRAVITY_5H_COMPANION.get(bucket_id)
         companion = buckets.get(companion_id) if companion_id else None
         built = _build_antigravity_window(
-            window_id, label, bucket or {}, cycle_days=cycle_days, companion=companion
+            window_id,
+            label,
+            bucket or {},
+            cycle_days=cycle_days,
+            companion=companion,
+            source=source,
         )
         if built is not None:
             windows.append(built)
@@ -239,7 +404,9 @@ def _antigravity_quota_windows(
             raw_name = str(bucket.get("name") or bucket_id).strip()
             label = f"Antigravity {raw_name}" if not raw_name.lower().startswith("antigravity") else raw_name
             cycle = 7 if ("weekly" in bucket_id.lower() or str(bucket.get("window") or "").lower() == "weekly") else None
-            built = _build_antigravity_window(win_id, label, bucket, cycle_days=cycle)
+            built = _build_antigravity_window(
+                win_id, label, bucket, cycle_days=cycle, source=source
+            )
             if built is not None:
                 seen_window_ids.add(win_id)
                 windows.append(built)
@@ -274,18 +441,46 @@ def _fmt_tokens(value: int | float) -> str:
     return str(n)
 
 
-def collect(cfg: dict, allow_network: bool = False) -> Provider:
+def _resolve_agy_usage(*, force: bool = False) -> tuple[dict[str, Any] | None, str]:
+    """Obtiene la cuota oficial de Antigravity respetando el TTL adaptativo.
+
+    Retorna `(usage, source)`. Si la caché persistente sigue vigente dentro del TTL
+    adaptativo (15 min con actividad reciente, 60 min en reposo) y no se pidió `--force`
+    ni `AI_QUOTA_FORCE_AGY=1`, reutiliza la caché sin invocar `agy -p /usage`.
+    """
+    now = _now()
+    force_live = force or _force_agy_from_env()
+    if not force_live:
+        cached = _load_agy_usage_cache()
+        if cached is not None:
+            fetched_at, cached_usage = cached
+            ttl = _effective_agy_ttl(now, _latest_antigravity_activity_mtime())
+            age = now - fetched_at
+            if 0.0 <= age < ttl:
+                return cached_usage, AGY_CACHE_SOURCE
+
+    live = _run_agy_usage()
+    if live is not None:
+        _save_agy_usage_cache(live, now)
+    return live, AGY_LIVE_SOURCE
+
+
+def collect(cfg: dict, allow_network: bool = False, *, force: bool = False) -> Provider:
     raw = _run_helper()
     ok = raw is not None and "error" not in raw
     # El default es offline: la cuota externa solo se consulta cuando el llamador
-    # declara el camino online (`refresh --online`).
-    agy_usage = _run_agy_usage() if allow_network else None
+    # declara el camino online (`refresh --online`), con gating TTL adaptativo.
+    if allow_network:
+        agy_usage, quota_source = _resolve_agy_usage(force=force)
+    else:
+        agy_usage, quota_source = None, AGY_LIVE_SOURCE
     plan = _usage_plan(agy_usage)
     quota_windows, absent_windows = _antigravity_quota_windows(
         agy_usage,
         "modo offline; valor previo se preserva si existe"
         if not allow_network
         else "agy /usage no consultable",
+        source=quota_source,
     )
     quota_ok = any(w.confidence == "official" for w in quota_windows)
 

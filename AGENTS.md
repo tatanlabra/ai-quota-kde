@@ -1,7 +1,7 @@
 # AGENTS.md
 
 ## Objetivo
-Widget KDE Plasma 6 local-first para visualizar uso de Claude Code, Codex y Gemini CLI.
+Widget KDE Plasma 6 local-first para visualizar uso de Claude Code, Codex, Gemini CLI y Copilot CLI.
 
 ## Reglas obligatorias
 - No leer ni exponer credenciales directamente desde Python (usar helper scripts).
@@ -107,10 +107,35 @@ Widget KDE Plasma 6 local-first para visualizar uso de Claude Code, Codex y Gemi
   `sample --now` escribe el informe en el instante congelado y la sonda captura hasta que dos
   capturas seguidas coinciden. Antes de suponer un mecanismo, `rg` en el código: la imagen de
   diferencias mostró un texto, no un anillo.
-- **Copilot CLI dejó de registrar su cuota en sus eventos locales desde la 1.0.81.** La 1.0.44
-  escribía `quotaSnapshots` en cada `model.model_call_success`; desde la 1.0.81 ese evento no
-  existe, ni con modelos premium, y el widget mostró durante un mes el saldo de agosto. La cuota
-  sale ahora de `gh api /copilot_internal/user` (endpoint interno, solo con `--online`): conviene
+- **Copilot CLI dejó de adjuntar `quotaSnapshots` a sus eventos desde la 1.0.81.** La 1.0.44
+  incluía ese dato en `model.model_call_success`; versiones posteriores conservan
+  `session.usage_record` con tokens de entrada y salida, que el widget presenta como actividad
+  local diaria, no como cuota. El saldo de la cuenta sale de `gh api /copilot_internal/user`
+  (endpoint interno, solo con `--online`): conviene
   preferir `percent_remaining`, que trae los decimales que `remaining` redondea por la facturación
   por tokens. Un snapshot local cuyo `resetDate` ya pasó es de un ciclo cerrado y no se presenta
   como saldo. Síntoma delator: una fecha de reinicio en el pasado con `confidence` local.
+- **El anillo blanco externo (7 segmentos) se clavaba en 1 segmento cuando el proveedor tenía
+  una ventana de cuota de 5 h (`session`, `antigravity_gemini_5h`).** Medido el 2026-11-01 tras
+  promover `antigravity_gemini_5h` a ventana `quota` propia: `nextQuotaReset(providerKey)` elegía
+  el `reset_at` más próximo entre todas las ventanas `quota` sin distinguir subdiarias de
+  multidiarias, y como `5 h < 7 d` ganaba siempre la de 5 h (`Math.ceil(delta / 86400000) == 1`).
+  `isMultiDayQuota(win)` filtra `session` y `*_5h` (salvo `cycle_days >= 2` o `calendar_cutoff`
+  mensual), prioriza las ventanas multidiarias pintadas en `gaugeWindows` y escala ciclos
+  mensuales (`cycle_days > 7`, p. ej. Copilot con `cycle_days: 30`) a los 7 segmentos mediante
+  `Math.ceil(7 * delta / (cycleDays * 86400000))`. Además, la salud de la dona (`_minFrac`,
+  centro y alerta) debe evaluar `minQuotaFraction(providerKey)` sobre todas las ventanas `quota`
+  usables del proveedor (incluyendo `antigravity_claude_gpt_weekly`) aunque la dona solo pinte 2
+  anillos.
+- **Tres errores operativos a evitar al validar o recolectar en `ai-quota-kde` (2026-11-01).**
+  (1) Correr `ai-quota-monitor refresh --offline` encima de un `status.json` recién generado en
+  modo online hace que `merge_preserving` conserve las ventanas online previas pero les estampe
+  `stale_since = prev.generated_at` y degrade el estado (`modo offline: ... API no consultada`),
+  por lo que las donas pasan a dibujarse punteadas (`stale`) aunque el dato tenga minutos; para
+  validar anillos sólidos tras recargar `plasmashell`, refrescar por vía online o preservar
+  `stale_since: null`. (2) En `scripts/helper_gemini_usage.sh`, `MODEL_CHANGE_RE` sin ancla
+  alfanumérica tras `from ` y `to ` hacía match contra su propio código fuente cuando el script
+  aparecía leído en un `transcript.jsonl`, produciendo `modelo: ([^\n`; anclar siempre con
+  `[A-Za-z0-9]`. (3) El `pytest` del sistema fuera del venv requiere
+  `-o pythonpath=/home/ende/Descargas/programaciones/activos/ai-quota-kde/src`, y `systemctl --user`
+  requiere acceso al bus D-Bus de usuario (`/run/user/1000`), ausente dentro del sandbox.

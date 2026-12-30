@@ -1,9 +1,14 @@
 from __future__ import annotations
 
 import json
+import os
+from pathlib import Path
 
-from ai_quota_monitor import collector
-from ai_quota_monitor.collector import merge_preserving
+import pytest
+from typer.testing import CliRunner
+
+from ai_quota_monitor import cli, collector
+from ai_quota_monitor.collector import merge_preserving, persistently_stale
 from ai_quota_monitor.providers import gemini
 from ai_quota_monitor.schema import Provider, ProviderWindow, StatusReport
 
@@ -153,8 +158,11 @@ def test_las_etiquetas_distinguen_el_claude_de_antigravity(monkeypatch):
 # ── 3. Un fetch fallido preserva el valor anterior ───────────────────────────
 
 def test_fetch_fallido_preserva_la_cuota_en_vez_de_ponerla_en_cero(monkeypatch):
+    t0 = 1_800_000_000.0
+    monkeypatch.setattr(gemini, "_now", lambda: t0)
     bueno = _collect_online(monkeypatch, USAGE_MEDIDO)
-    # Segundo ciclo del timer: la red falla y `agy /usage` no devuelve nada.
+    # Tras expirar el TTL adaptativo, la red falla y `agy /usage` no devuelve nada.
+    monkeypatch.setattr(gemini, "_now", lambda: t0 + gemini.AGY_IDLE_TTL_S + 1.0)
     caido = _collect_online(monkeypatch, None)
 
     prev = StatusReport(generated_at="2026-08-17T21:00:00-04:00", providers=[bueno])
@@ -332,3 +340,201 @@ def test_missing_bucket_on_healthy_agy_usage_goes_to_absent_windows_and_new_buck
     assert extra.metric_kind == "quota"
     assert extra.confidence == "official"
     assert round(extra.percent, 4) == 0.6
+
+
+# ── 7. Gating adaptativo TTL de `agy -p /usage` ──────────────────────────────
+
+def _touch_transcript(root: Path, mtime: float) -> Path:
+    transcript = (
+        root
+        / ".gemini"
+        / "antigravity-cli"
+        / "brain"
+        / "conv-ttl"
+        / ".system_generated"
+        / "logs"
+        / "transcript.jsonl"
+    )
+    transcript.parent.mkdir(parents=True, exist_ok=True)
+    transcript.write_text('{"step_index":0}\n', encoding="utf-8")
+    os.utime(transcript, (mtime, mtime))
+    return transcript
+
+
+def _usage_with_gemini_remaining(rem: float, plan: str = "pro") -> dict:
+    payload = json.loads(json.dumps(USAGE_MEDIDO))
+    payload["command"]["data"]["plan"] = plan
+    payload["command"]["data"]["groups"][0]["buckets"][0]["remaining_fraction"] = rem
+    return payload
+
+
+@pytest.mark.parametrize(
+    ("activity_age_s", "cache_age_s", "expect_live_call"),
+    [
+        # Activo (<= 15m): TTL = 15m (900s)
+        (300, 899, False),
+        (300, 900, True),
+        # Reposo (> 15m o sin logs): TTL = 60m (3600s)
+        (1200, 2700, False),
+        (None, 3599, False),
+        (1200, 3600, True),
+    ],
+)
+def test_adaptive_ttl_gates_agy_usage_by_recent_activity(
+    monkeypatch, _isolate_agy_cache, activity_age_s, cache_age_s, expect_live_call
+):
+    """TTL adaptativo: 15 min con actividad reciente, 60 min en reposo.
+
+    Mientras el TTL está vigente, reutiliza la cuota oficial sin invocar `agy /usage`,
+    mantiene `stale_since=None` y `status='ok'`, y sigue actualizando el conteo local.
+    """
+    t0 = 1_800_000_000.0
+    t1 = t0 + cache_age_s
+    if activity_age_s is not None:
+        _touch_transcript(_isolate_agy_cache, t1 - activity_age_s)
+
+    calls = {"n": 0}
+    helper_count = {"req": 2}
+
+    def fake_agy():
+        calls["n"] += 1
+        return _usage_with_gemini_remaining(0.5 if calls["n"] == 1 else 0.25)
+
+    monkeypatch.setattr(gemini, "_run_agy_usage", fake_agy)
+    monkeypatch.setattr(
+        gemini,
+        "_run_helper",
+        lambda: {
+            "agy_requests": helper_count["req"],
+            "cli_requests": 0,
+            "agy_observed": True,
+            "cli_observed": False,
+            "agy_sources": 1,
+            "cli_sources": 0,
+        },
+    )
+
+    # Primera corrida en t0: sin caché previa -> consulta en vivo y persiste caché 0600.
+    monkeypatch.setattr(gemini, "_now", lambda: t0)
+    first = gemini.collect({}, allow_network=True)
+    assert calls["n"] == 1
+    assert _win(first, "antigravity_gemini_weekly").percent == pytest.approx(0.5)
+    assert _win(first, "antigravity_gemini_weekly").source == gemini.AGY_LIVE_SOURCE
+    assert gemini.AGY_USAGE_CACHE_JSON.exists()
+    assert gemini.AGY_USAGE_CACHE_JSON.stat().st_mode & 0o077 == 0
+
+    # Segunda corrida en t1 con actividad local incrementada.
+    helper_count["req"] = 9
+    monkeypatch.setattr(gemini, "_now", lambda: t1)
+    second = gemini.collect({}, allow_network=True)
+
+    assert _win(second, "antigravity_activity").used == 9.0
+    assert second.status == "ok"
+    assert second.error is None
+    assert second.plan == "pro"
+    gem_w = _win(second, "antigravity_gemini_weekly")
+    assert gem_w.confidence == "official"
+    assert gem_w.stale_since is None
+    if expect_live_call:
+        assert calls["n"] == 2
+        assert gem_w.percent == pytest.approx(0.75)
+        assert gem_w.source == gemini.AGY_LIVE_SOURCE
+    else:
+        assert calls["n"] == 1
+        assert gem_w.percent == pytest.approx(0.5)
+        assert gem_w.source == gemini.AGY_CACHE_SOURCE
+
+
+def test_cached_agy_quota_within_idle_ttl_is_never_marked_stale_or_alerted(
+    monkeypatch, _isolate_agy_cache
+):
+    """En reposo la caché dura 60 min (> STALE_ALERT_AFTER de 30 min): ni merge_preserving
+    ni persistently_stale deben marcarla como stale ni disparar salida 75."""
+    t0 = 1_800_000_000.0
+    monkeypatch.setattr(gemini, "_run_agy_usage", lambda: _usage_with_gemini_remaining(0.8))
+    monkeypatch.setattr(gemini, "_run_helper", lambda: None)
+    monkeypatch.setattr(gemini, "_now", lambda: t0)
+    first = gemini.collect({}, allow_network=True)
+
+    # 45 min después, en reposo (sin actividad reciente): no llama a agy.
+    monkeypatch.setattr(gemini, "_run_agy_usage", lambda: (_ for _ in ()).throw(AssertionError("no debe llamar agy")))
+    monkeypatch.setattr(gemini, "_now", lambda: t0 + 2700.0)
+    second = gemini.collect({}, allow_network=True)
+
+    prev = StatusReport(generated_at="2026-10-04T11:00:00-03:00", providers=[first])
+    fresh = StatusReport(generated_at="2026-10-04T11:45:00-03:00", providers=[second])
+    merged = merge_preserving(prev, fresh)
+    gem_w = _win(merged.providers[0], "antigravity_gemini_weekly")
+    assert gem_w.percent == pytest.approx(0.2)
+    assert gem_w.stale_since is None
+    assert persistently_stale(prev, merged) == []
+
+
+def test_force_flag_and_env_bypass_agy_ttl_cache(monkeypatch, _isolate_agy_cache):
+    """`refresh --online --force` y `AI_QUOTA_FORCE_AGY=1` consultan en vivo aunque el TTL esté vigente."""
+    t0 = 1_800_000_000.0
+    calls = {"n": 0}
+
+    def fake_agy():
+        calls["n"] += 1
+        return _usage_with_gemini_remaining(max(0.0, 1.0 - 0.1 * calls["n"]))
+
+    monkeypatch.setattr(gemini, "_run_agy_usage", fake_agy)
+    monkeypatch.setattr(gemini, "_run_helper", lambda: None)
+    monkeypatch.setattr(gemini, "_now", lambda: t0)
+
+    gemini.collect({}, allow_network=True)
+    assert calls["n"] == 1
+
+    # 60s después, sin force: usa caché.
+    monkeypatch.setattr(gemini, "_now", lambda: t0 + 60.0)
+    gemini.collect({}, allow_network=True)
+    assert calls["n"] == 1
+
+    # Con force=True: ignora caché y consulta en vivo.
+    forced = gemini.collect({}, allow_network=True, force=True)
+    assert calls["n"] == 2
+    assert _win(forced, "antigravity_gemini_weekly").percent == pytest.approx(0.2)
+    assert _win(forced, "antigravity_gemini_weekly").source == gemini.AGY_LIVE_SOURCE
+
+    # Con AI_QUOTA_FORCE_AGY=1: también ignora caché.
+    monkeypatch.setenv("AI_QUOTA_FORCE_AGY", "1")
+    env_forced = gemini.collect({}, allow_network=True)
+    assert calls["n"] == 3
+    assert _win(env_forced, "antigravity_gemini_weekly").percent == pytest.approx(0.3)
+
+    # CLI `refresh --online --force` propaga force=True a collector.collect_all.
+    seen = {}
+
+    def fake_collect_all(cfg, online=None, *, force=False):
+        seen["online"] = online
+        seen["force"] = force
+        return StatusReport(providers=[env_forced])
+
+    monkeypatch.setattr(cli, "STATUS_JSON", _isolate_agy_cache / "status.json")
+    monkeypatch.setattr(cli, "CACHE_DIR", _isolate_agy_cache)
+    monkeypatch.setattr(cli.config, "load", lambda: {})
+    monkeypatch.setattr(collector, "collect_all", fake_collect_all)
+    res = CliRunner().invoke(cli.app, ["refresh", "--online", "--force"])
+    assert res.exit_code == 0, res.output
+    assert seen == {"online": True, "force": True}
+
+
+def test_corrupt_or_missing_agy_cache_falls_back_cleanly(monkeypatch, _isolate_agy_cache):
+    """Caché corrupta o ausente consulta en vivo; si además falla la red, no inventa cuota."""
+    gemini.AGY_USAGE_CACHE_JSON.write_text("{corrupt", encoding="utf-8")
+    calls = {"n": 0}
+
+    def fail_agy():
+        calls["n"] += 1
+        return None
+
+    monkeypatch.setattr(gemini, "_run_agy_usage", fail_agy)
+    monkeypatch.setattr(gemini, "_run_helper", lambda: None)
+
+    provider = gemini.collect({}, allow_network=True)
+    assert calls["n"] == 1
+    assert provider.status == "degraded"
+    gem_w = _win(provider, "antigravity_gemini_weekly")
+    assert gem_w.percent is None
+    assert gem_w.confidence == "unknown"

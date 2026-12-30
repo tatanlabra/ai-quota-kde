@@ -153,7 +153,9 @@ agy_active_model_ts: str = ""
 agy_observed = False
 agy_sources = 0
 
-MODEL_CHANGE_RE = re.compile(r"changed setting `Model Selection` from [^\n]+? to ([^\n.<]+)")
+MODEL_CHANGE_RE = re.compile(
+    r"changed setting `Model Selection` from [A-Za-z0-9][^\n]*? to ([A-Za-z0-9][^\n.<\"'`]*)"
+)
 
 cli_requests = 0
 cli_tokens = 0
